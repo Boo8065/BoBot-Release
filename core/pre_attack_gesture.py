@@ -2,7 +2,7 @@ import time
 
 from core.lifecycle import WorkflowCancelled
 
-PRE_ATTACK_ZOOM_GESTURES = 4
+PRE_ATTACK_ZOOM_GESTURES = 2
 
 SWIPE_START = (800, 80)
 SWIPE_END = (800, 750)
@@ -16,7 +16,7 @@ def run_pre_attack_gestures(
     log=None,
     cancel_check=None,
 ):
-    """Perform four pre-attack pinches followed by one downward swipe."""
+    """Perform two pre-attack pinches followed by one downward swipe."""
     def check_cancelled():
         if cancel_check is not None and cancel_check():
             raise WorkflowCancelled(

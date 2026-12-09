@@ -91,17 +91,24 @@ class ActivityLog(QFrame):
         previous_position = scrollbar.value()
         follow = self.auto_scroll_button.isChecked()
         self.log_view.appendPlainText(str(message))
-        if follow:
-            QTimer.singleShot(0, lambda: scrollbar.setValue(scrollbar.maximum()))
+        position = None if follow else previous_position
+        QTimer.singleShot(
+            0,
+            self,
+            lambda: self._restore_scroll_position(position),
+        )
+
+    def _restore_scroll_position(self, position: int | None) -> None:
+        scrollbar = self.log_view.verticalScrollBar()
+        if position is None:
+            scrollbar.setValue(scrollbar.maximum())
         else:
-            QTimer.singleShot(
-                0,
-                lambda position=previous_position: scrollbar.setValue(
-                    min(position, scrollbar.maximum())
-                ),
-            )
+            scrollbar.setValue(min(position, scrollbar.maximum()))
 
     def _auto_scroll_changed(self, enabled):
         if enabled:
-            scrollbar = self.log_view.verticalScrollBar()
-            QTimer.singleShot(0, lambda: scrollbar.setValue(scrollbar.maximum()))
+            QTimer.singleShot(
+                0,
+                self,
+                lambda: self._restore_scroll_position(None),
+            )

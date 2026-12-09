@@ -57,19 +57,27 @@ def _read_home_village_account(crop, roster):
     labels = set()
     fuzzy_votes = Counter()
     fuzzy_evidence = {}
+    seen_fuzzy_labels = set()
     for image in (primary, color, high_contrast):
         candidates = read(image)
         exact = [slot for slot, name in names.items() if name in candidates]
         if exact:
             if len(exact) != 1:
                 return None
-            equivalent = names[exact[0]].replace("0", "o")
-            return exact[0] if sum(name.replace("0", "o") == equivalent for name in names.values()) == 1 else None
+            equivalent = normalize(names[exact[0]])
+            confusable = [
+                slot for slot, name in names.items()
+                if normalize(name).replace("i", "l") == equivalent.replace("i", "l")
+            ]
+            return exact[0] if confusable == exact else None
         labels.update(candidates)
 
         variant_matches = {}
         for label in candidates:
             normalized_label = normalize(label)
+            if normalized_label in seen_fuzzy_labels:
+                continue
+            seen_fuzzy_labels.add(normalized_label)
             ranked = sorted(
                 (
                     SequenceMatcher(
@@ -93,7 +101,8 @@ def _read_home_village_account(crop, roster):
                 if previous is None or best_score > previous[0]:
                     variant_matches[best_slot] = (best_score, margin)
 
-        # Count at most one vote per independently preprocessed screenshot.
+        # Repeated OCR text across preprocessing variants is not independent
+        # corroboration; count only distinct OCR readings as fuzzy votes.
         if len(variant_matches) == 1:
             slot, evidence = next(iter(variant_matches.items()))
             fuzzy_votes[slot] += 1

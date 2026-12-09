@@ -20,6 +20,7 @@ class HomeVillageRuntimeCallbacks:
     post_battle_rewards_step: Callable[[object], object]
     star_bonus_step: Callable[..., object]
     mark_startup_camera_prepared: Callable[[], None]
+    mark_startup_camera_unprepared: Callable[[], None]
 
 
 def build_home_village_runtime_callbacks(
@@ -83,6 +84,10 @@ def build_home_village_runtime_callbacks(
         nonlocal startup_camera_prepared
         startup_camera_prepared = True
 
+    def mark_startup_camera_unprepared():
+        nonlocal startup_camera_prepared
+        startup_camera_prepared = False
+
     def resource_step():
         nonlocal startup_camera_prepared
         if cancel_check():
@@ -90,13 +95,13 @@ def build_home_village_runtime_callbacks(
 
         require_gameplay_allowed("resource collection")
 
-        # Startup already performed its four zoom gestures. Later collection
+        # Startup already performed its two zoom gestures. Later collection
         # passes follow a verified return to Home Village.
         if startup_camera_prepared:
             log.info("[ZOOM] Using camera prepared during verified startup.")
         else:
             log.info(
-                "[ZOOM] Applying four Home Village pinch-out gestures "
+                "[ZOOM] Applying two Home Village pinch-out gestures "
                 "before resource collection."
             )
             zoom_min, zoom_max = timing_range_from_env(
@@ -112,19 +117,21 @@ def build_home_village_runtime_callbacks(
             if cancel_check():
                 raise WorkflowCancelled("Resource workflow cancelled")
 
-            for zoom_index in range(1, 5):
+            zoom_gesture_count = 2
+            for zoom_index in range(1, zoom_gesture_count + 1):
                 if cancel_check():
                     raise WorkflowCancelled("Resource workflow cancelled")
                 if handle_late_reward is not None:
                     handle_late_reward()
                 log.info(
-                    "[ZOOM] Sending post-battle pinch gesture %d/4",
+                    "[ZOOM] Sending post-battle pinch gesture %d/%d",
                     zoom_index,
+                    zoom_gesture_count,
                 )
                 zoom_out()
                 if cancel_check():
                     raise WorkflowCancelled("Resource workflow cancelled")
-                if zoom_index < 4:
+                if zoom_index < zoom_gesture_count:
                     sleep(0.2)
                     if cancel_check():
                         raise WorkflowCancelled("Resource workflow cancelled")
@@ -274,4 +281,5 @@ def build_home_village_runtime_callbacks(
         post_battle_rewards_step=post_battle_rewards_step,
         star_bonus_step=star_bonus_step,
         mark_startup_camera_prepared=mark_startup_camera_prepared,
+        mark_startup_camera_unprepared=mark_startup_camera_unprepared,
     )

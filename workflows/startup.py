@@ -731,7 +731,7 @@ def run_startup_workflow(
     _check_cancelled(cancel_check)
 
     # ACTION CONTRACT:
-    # Four pinch gestures, each with a 5-second subprocess timeout.
+    # Two pinch gestures, each with a 5-second subprocess timeout.
     # Expected result: request practical zoom-out without screenshot validation.
     # Recovery: any gesture error stops startup before resource validation.
     logger.info("[ZOOM] Starting bounded unverified zoom-out sequence")
@@ -747,7 +747,7 @@ def run_startup_workflow(
         cancel_check=cancel_check,
     )
     _check_cancelled(cancel_check)
-    max_zoom_gestures = 4
+    max_zoom_gestures = 2
 
     for zoom_index in range(1, max_zoom_gestures + 1):
         _check_cancelled(cancel_check)

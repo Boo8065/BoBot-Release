@@ -27,15 +27,24 @@ _CONTROLS = {
 _TAB_X = {"workers": 1190, "research": 1300, "pet": 1520}
 _PET_NAMES = (
     "Angry Jelly", "Diggy", "Electro Owl", "Frosty", "L.A.S.S.I.",
-    "Mighty Yak", "Phoenix", "Poison Lizard", "Sneezy", "Spirit Fox",
-    "Unicorn",
+    "Greedy Raven", "Mighty Yak", "Phoenix", "Poison Lizard", "Sneezy",
+    "Spirit Fox", "Unicorn",
 )
-# Name hints from the supplied research and Buildings & Heroes panels. These
-# are correction hints, not a complete catalog; unknown names fall back to OCR.
+# Name hints are used only to correct OCR text, not as a fixed screen roster.
+# Research names follow the Laboratory upgrade chart; pet names follow
+# Supercell's Heroes & Pets list. Unknown names still fall back to OCR.
 _RESEARCH_NAME_HINTS = (
-    "Earthquake Spell", "Ice Block Spell", "Revive Spell", "Furnace",
-    "Druid", "Apprentice Warden", "Overgrowth Spell", "Bowler", "Witch",
-    "Ice Golem",
+    "Angry Spell", "Apprentice Warden", "Archer", "Baby Dragon",
+    "Balloon", "Bat Spell", "Barbarian", "Bowler", "Clone Spell",
+    "Druid", "Dragon", "Dragon Rider", "Earthquake Spell", "Electro Dragon",
+    "Electro Titan", "Furnace", "Freeze Spell", "Giant", "Goblin", "Golem",
+    "Haste Spell", "Headhunter", "Healer", "Healing Spell", "Hog Rider",
+    "Ice Block Spell", "Ice Golem", "Invisibility Spell", "Jump Spell",
+    "Lava Hound", "Lightning Spell", "Meteor Golem", "Miner", "Minion",
+    "Overgrowth Spell", "P.E.K.K.A.", "Poison Spell", "Rage Spell",
+    "Recall Spell", "Revive Spell", "Root Rider", "Ruin Witch",
+    "Skeleton Spell", "Thrower", "Totem Spell", "Valkyrie", "Wall Breaker",
+    "Witch", "Wizard", "Yeti",
 )
 _WORKER_NAME_HINTS = (
     "Archer Tower", "Laboratory", "Cannon", "Dragon Duke", "Hero Hall",
@@ -63,7 +72,7 @@ def _label(crop, threshold):
     return lines[0]["text"].strip() if len(lines) == 1 else ""
 
 
-def _active_upgrade_row(frame):
+def _active_upgrade_row(frame, tab=None):
     """Find the green active-upgrade progress bar and return its row bounds."""
     if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3:
         return None
@@ -84,7 +93,15 @@ def _active_upgrade_row(frame):
         np.array([95, 255, 255], dtype=np.uint8),
     )
     support = np.count_nonzero(green, axis=1)
-    active = support >= max(55, int(width * 0.05))
+    # Pet upgrade bars can have only a narrow green fill near completion.
+    # Keep the stricter threshold for other panels to avoid matching green
+    # scenery or decorative elements as an active row.
+    support_threshold = (
+        max(8, int(width * 0.005))
+        if tab == "pet"
+        else max(55, int(width * 0.05))
+    )
+    active = support >= support_threshold
 
     bands = []
     start = None
@@ -203,7 +220,11 @@ def _pet_name(name):
 
 def _normalize_timer(text):
     text = text.casefold()
-    text = re.sub(r"(?<![a-z0-9])[ilt](?=\s*[dhms])", "1", text)
+    text = re.sub(
+        r"(?<![a-z0-9])[ilt]{1,3}(?=\s*[dhms])",
+        lambda match: "1" * len(match.group(0)),
+        text,
+    )
     text = re.sub(r"(?<![a-z0-9])z(?=\d)", "2", text)
     text = re.sub(r"(?<=\d)[bk8t](?=\s|$|[^a-z])", "h", text)
     text = re.sub(r"[^a-z0-9\s]", " ", text)
@@ -231,7 +252,13 @@ def _is_timer_suffix(shorter, longer):
     return len(short_parts) < len(long_parts) and long_parts[-len(short_parts):] == short_parts
 
 
-def _remaining_time(crop, fallback_crops=()):
+def _is_timer_prefix(shorter, longer):
+    short_parts = _timer_components(shorter)
+    long_parts = _timer_components(longer)
+    return len(short_parts) < len(long_parts) and long_parts[:len(short_parts)] == short_parts
+
+
+def _remaining_time(crop, fallback_crops=(), *, inspect_fallbacks=False):
     def read_variants(image, thresholds):
         values = []
         for threshold in thresholds:
@@ -248,7 +275,12 @@ def _remaining_time(crop, fallback_crops=()):
         for longer in base_counts
         if shorter != longer
     )
-    if fallback_crops and (not valid or max(base_counts.values(), default=0) < 2 or has_partial_conflict):
+    if fallback_crops and (
+        inspect_fallbacks
+        or not valid
+        or max(base_counts.values(), default=0) < 2
+        or has_partial_conflict
+    ):
         for fallback in fallback_crops:
             valid.extend(read_variants(fallback, (125, 200)))
 
@@ -262,7 +294,12 @@ def _remaining_time(crop, fallback_crops=()):
         candidate
         for candidate, count in counts.items()
         if count >= 2
-        and any(_is_timer_suffix(shorter, candidate) for shorter in counts if shorter != candidate)
+        and any(
+            _is_timer_suffix(shorter, candidate)
+            or _is_timer_prefix(shorter, candidate)
+            for shorter in counts
+            if shorter != candidate
+        )
     }
     if longer:
         longest_parts = max(len(_timer_components(value)) for value in longer)
@@ -285,7 +322,7 @@ def _remaining_time(crop, fallback_crops=()):
 
 
 def read_upgrade(frame, tab):
-    row = _active_upgrade_row(frame)
+    row = _active_upgrade_row(frame, tab)
     if row is None:
         return "None" if _counter(frame, tab) == "1/1" else "Unknown"
     try:
@@ -324,7 +361,11 @@ def read_upgrade(frame, tab):
                 name = _pet_name(name)
         if not re.fullmatch(r"[\w .'-]+", name) or not any(char.isalpha() for char in name):
             return "Unknown"
-        timer = _remaining_time(timer_crop, timer_fallbacks)
+        timer = _remaining_time(
+            timer_crop,
+            timer_fallbacks,
+            inspect_fallbacks=tab == "pet",
+        )
     except RuntimeError as exc:
         logging.warning("[VILLAGE STATUS] %s OCR failed: %s", tab, exc)
         return "Unknown"

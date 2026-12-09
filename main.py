@@ -1158,17 +1158,35 @@ def _run_application(
         sleep=time.sleep,
     )
     def resource_step():
-        result = home_village_callbacks.resource_step()
-        if dashboard_status is not None and getattr(result, "hud_read_success", False) is True:
-            handle_late_reward()
-            status = check_village_status(
-                project_dir=PROJECT,
-                capture=managed_capture_screenshot_frame,
-                tap=lambda x, y: adb("shell", "input", "tap", str(x), str(y)),
-                cancelled=shutdown_event.is_set,
-            )
-            dashboard_status(account_state["account_id"], {}, village=status)
-        return result
+        return home_village_callbacks.resource_step()
+
+    def refresh_dashboard_village_status(checkpoint):
+        if dashboard_status is None:
+            return
+        while True:
+            try:
+                handle_late_reward()
+                status = check_village_status(
+                    project_dir=PROJECT,
+                    capture=lambda label: managed_capture_screenshot_frame(
+                        f"{checkpoint}_{label}"
+                    ),
+                    tap=lambda x, y: adb(
+                        "shell", "input", "tap", str(x), str(y)
+                    ),
+                    cancelled=shutdown_event.is_set,
+                )
+                dashboard_status(
+                    account_state["account_id"], {}, village=status
+                )
+                logging.info(
+                    "[VILLAGE STATUS] checkpoint=%s readings=%s",
+                    checkpoint,
+                    status,
+                )
+                return
+            except ScreenRecoveryRequired as exc:
+                recover_runtime_screen(exc)
 
     attack_step = home_village_callbacks.attack_step
     farming_battle_step = home_village_callbacks.farming_battle_step
@@ -1365,6 +1383,10 @@ def _run_application(
     )
     builder_base_spam_enabled = account_modules.get(
         "builder_base_spam_attacks", False
+    )
+    logging.info(
+        "[SETTINGS] Home Base spam: %s",
+        "ENABLED" if home_base_spam_enabled else "DISABLED",
     )
     logging.info(
         "[SETTINGS] Builder Base spam: %s",
@@ -1606,6 +1628,7 @@ def _run_application(
             )
 
     cycle_number = 0
+    home_village_status_start_checked = False
     while True:
         try:
             wait_if_paused()
@@ -1682,6 +1705,28 @@ def _run_application(
             account_state.get("builder_base", {}).get("attack_target")
             if builder_base_visit_enabled else "visit disabled",
         )
+
+        if (
+            cycle_progress.get("stage") != "builder_base"
+            and dashboard_status is not None
+            and not home_village_status_start_checked
+        ):
+            try:
+                refresh_dashboard_village_status("pre_farming")
+                if shutdown_event.is_set():
+                    raise WorkflowCancelled(
+                        "Stopped after pre-farming village status check."
+                    )
+                # The status panels can shift the map. Force the next resource
+                # collection to run its two-gesture Home Village zoom-out.
+                home_village_callbacks.mark_startup_camera_unprepared()
+            except WorkflowCancelled:
+                if operation_progress_callback is not None:
+                    operation_progress_callback("shutdown_completed")
+                return _complete_shutdown(
+                    shutdown_event, lifecycle, requested_stop_reason
+                )
+            home_village_status_start_checked = True
 
         if cycle_progress.get("stage") == "builder_base":
             home_storage = None
@@ -1833,6 +1878,20 @@ def _run_application(
                 account_state.get("account_id"),
             )
             continue
+
+        if (
+            cycle_progress.get("stage") == "home_village"
+            and dashboard_status is not None
+        ):
+            try:
+                refresh_dashboard_village_status("post_farming")
+            except WorkflowCancelled:
+                if operation_progress_callback is not None:
+                    operation_progress_callback("shutdown_completed")
+                return _complete_shutdown(
+                    shutdown_event, lifecycle, requested_stop_reason
+                )
+            home_village_status_start_checked = False
 
         if cycle_progress.get("stage") == "home_village":
             cycle_progress["stage"] = "builder_base"

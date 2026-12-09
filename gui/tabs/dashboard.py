@@ -334,9 +334,16 @@ class DashboardTab(QWidget):
         except StateStoreError as exc:
             self.start_account_combo.setToolTip(str(exc))
             return
-        # The last verified account is the default on every GUI launch and
-        # after each worker run. The combo remains a manual one-run override.
-        selected = state["last_active_account"]
+        # Keep each worker's saved startup selection independent. If it has
+        # not been chosen yet, start from the last verified account.
+        shared = state.get("shared_settings", {})
+        worker_choices = shared.get("worker_start_accounts", {})
+        selected = (
+            worker_choices.get(str(self.worker_number))
+            if isinstance(worker_choices, dict) else None
+        )
+        if selected not in ACCOUNT_IDS:
+            selected = state["last_active_account"]
         if selected not in ACCOUNT_IDS:
             selected = ACCOUNT_IDS[0]
         with QSignalBlocker(self.start_account_combo):
