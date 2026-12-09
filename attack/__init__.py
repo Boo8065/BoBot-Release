@@ -1,0 +1,1 @@
+"""BoBot attack package namespace."""

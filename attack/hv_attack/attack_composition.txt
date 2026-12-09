@@ -1,0 +1,39 @@
+============================================================
+E-DRAGON ATTACK
+============================================================
+Unit                         Maximum quantity
+Electro Dragons              8
+Balloons                     20
+Rage Spells                  5
+Freeze Spells                1
+Clan Castle                  1 Rage + 2 Freeze
+Siege Machine                Stone Slammer or Sky Wagon
+Heroes                       All six supported heroes
+
+============================================================
+DRAGON ATTACK
+============================================================
+
+Unit                         Maximum quantity
+Dragons                      14
+Balloons                     14
+Rage Spells                  5
+Freeze Spells                1
+Clan Castle                  1 Rage + 2 Freeze
+Siege Machine                Stone Slammer or Sky Wagon
+Heroes                       All six supported heroes
+
+
+============================================================
+HYDRA ATTACK
+============================================================
+
+Unit                         Maximum quantity
+Dragons                      9
+Dragon Riders                6
+Balloons                     7
+Rage Spells                  4
+Totem Spells                 3
+Clan Castle                  1 Rage + 1 Totem Spell
+Siege Machine                Stone Slammer or Sky Wagon
+Heroes                       All six supported heroes

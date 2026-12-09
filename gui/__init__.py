@@ -1,0 +1,1 @@
+﻿"""BoBot GUI package."""
