@@ -1,4 +1,4 @@
-﻿# BoBot 1.1.1 - Build 0031 (Preview)
+﻿# BoBot 1.1.1 - Build 0032 (Preview)
 
 BoBot plays Clash of Clans for you on an Android emulator on your Windows PC. It sees the game through screenshots and taps through ADB, and it only taps when it has recognised what is on screen.
 
@@ -11,6 +11,8 @@ Each run of a worker:
 You can run up to three workers at once, each on its own emulator instance.
 
 This is a preview build. Watch the first runs and read the Known limitations below.
+
+See `CHANGELOG.md` in this folder for what changed in each build.
 
 ## What you need
 
