@@ -141,6 +141,39 @@ def run_attack_workflow(
         logging.info("[ATTACK FLOW] ADB tap once at (%d,%d)", x, y)
         adb("shell", "input", "tap", str(x), str(y), timeout=5)
 
+    card_tap_min, card_tap_max = timing_range_from_env(
+        "BOBOT_DONATION_TAP_DELAY", 0.15, 0.45
+    )
+
+    def attack_flow_card_tap(x, y):
+        pause_kwargs = {
+            "min_seconds": card_tap_min,
+            "max_seconds": card_tap_max,
+            "log": lambda message: logging.info("%s", message),
+        }
+        if cancel_check is not None:
+            pause_kwargs["cancel_check"] = cancel_check
+        human_pause("before donation card tap", **pause_kwargs)
+        if cancel_check is not None and cancel_check() is True:
+            raise WorkflowCancelled(
+                "Attack Flow cancelled before donation card tap."
+            )
+        logging.info("[ATTACK FLOW] ADB donation card tap at (%d,%d)", x, y)
+        adb("shell", "input", "tap", str(x), str(y), timeout=5)
+
+    def attack_flow_swipe(x1, y1, x2, y2):
+        if cancel_check is not None and cancel_check() is True:
+            raise WorkflowCancelled(
+                "Attack Flow cancelled before swipe dispatch."
+            )
+        logging.info(
+            "[ATTACK FLOW] ADB swipe (%d,%d) -> (%d,%d)", x1, y1, x2, y2
+        )
+        adb(
+            "shell", "input", "swipe",
+            str(x1), str(y1), str(x2), str(y2), "500", timeout=5,
+        )
+
     try:
         attack_flow_kwargs = {
             "project_dir": PROJECT,
@@ -163,6 +196,8 @@ def run_attack_workflow(
             attack_flow_kwargs["troop_requests_enabled"] = True
         if troop_donation_enabled:
             attack_flow_kwargs["troop_donation_enabled"] = True
+            attack_flow_kwargs["swipe"] = attack_flow_swipe
+            attack_flow_kwargs["card_tap"] = attack_flow_card_tap
         attack_flow_result = run_attack_button_sequence(
             **attack_flow_kwargs
         )

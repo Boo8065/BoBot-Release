@@ -55,6 +55,22 @@ DONATION_CARD_START_YS = (155, 301, 504)
 DONATION_CARD_X_SPACING = 114
 MAX_DONATION_TAPS_PER_REQUEST = 18
 MAX_DONATION_REQUESTS_PER_VISIT = 20
+# Troop card row swipe (right to left) when no colored card is visible, in
+# screen coordinates at the reference header position. Live-validated on
+# 2026-12-12 with scripts/run_donation_only_test.py: 4 moving swipes, then a
+# 5th that confirmed the row end.
+DONATION_SWIPE_START_X = 1380
+DONATION_SWIPE_END_X = 780
+DONATION_SWIPE_REFERENCE_Y = 293     # Gap between troop rows 1 and 2.
+DONATION_SWIPE_SETTLE_SECONDS = 1.0
+MAX_DONATION_SWIPES_PER_REQUEST = 6
+DONATION_TROOP_AREA_REFERENCE = (640, 155, 1460, 435)
+DONATION_ROW_MOVED_MIN_DIFF = 4.0
+# Pause after a donation dialog closes so the chat feed finishes updating
+# before the next Donate scan.
+DONATION_CHAT_SETTLE_SECONDS = 1.5
+# Longest wait after a card tap before checking the cards again.
+DONATION_CARD_TAP_WAIT_SECONDS = 0.25
 
 
 @dataclass(frozen=True)
@@ -269,6 +285,45 @@ def _active_donation_cards(
     return active
 
 
+def _donation_offset(header_center: tuple[int, int]) -> tuple[int, int]:
+    return (
+        header_center[0] - DONATION_HEADER_REFERENCE_CENTER[0],
+        header_center[1] - DONATION_HEADER_REFERENCE_CENTER[1],
+    )
+
+
+def _donation_swipe_points(
+    header_center: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    """Right-to-left swipe across the troop rows, shifted with the header."""
+    offset_x, offset_y = _donation_offset(header_center)
+    y = DONATION_SWIPE_REFERENCE_Y + offset_y
+    return (
+        DONATION_SWIPE_START_X + offset_x, y,
+        DONATION_SWIPE_END_X + offset_x, y,
+    )
+
+
+def _donation_troop_row_change(
+    before: object, after: object, header_center: tuple[int, int],
+) -> float:
+    """Mean gray-level change in the troop rows between two frames."""
+    first = load_image(before, cv2.IMREAD_GRAYSCALE)
+    second = load_image(after, cv2.IMREAD_GRAYSCALE)
+    if first is None or second is None or first.shape != second.shape:
+        return 0.0
+    offset_x, offset_y = _donation_offset(header_center)
+    left, top, right, bottom = DONATION_TROOP_AREA_REFERENCE
+    height, width = first.shape[:2]
+    left, right = max(0, left + offset_x), min(width, right + offset_x)
+    top, bottom = max(0, top + offset_y), min(height, bottom + offset_y)
+    if left >= right or top >= bottom:
+        return 0.0
+    return float(cv2.absdiff(
+        first[top:bottom, left:right], second[top:bottom, left:right],
+    ).mean())
+
+
 class DonationDialogOpenError(RuntimeError):
     """The donation dialog could not be verified after tapping Donate."""
 
@@ -284,8 +339,20 @@ def _run_troop_donation_requests(
     timeout_seconds: float,
     poll_interval_seconds: float,
     cancel_check: Callable[[], bool] | None,
+    swipe: Callable[[int, int, int, int], Any] | None = None,
+    card_tap: Callable[[int, int], Any] | None = None,
+    swipe_settle_seconds: float = DONATION_SWIPE_SETTLE_SECONDS,
+    chat_settle_seconds: float = DONATION_CHAT_SETTLE_SECONDS,
 ) -> None:
-    """Donate to visible active clan requests while the chat panel is open."""
+    """Donate to visible active clan requests while the chat panel is open.
+
+    When the dialog is open and no colored card is visible, swipe the troop
+    row left (if ``swipe`` is given). Once swiping starts, keep swiping until
+    the row stops moving, so cards are never picked mid-scroll. Never swipe
+    back. Then tap colored cards until the game closes the dialog.
+    Card taps use ``card_tap`` (a shorter human pause) when given.
+    """
+    tap_card = card_tap or tap
     template_dir = project_dir / "assets" / REQUEST_TROOPS_TEMPLATE_DIR
     donate_template = template_dir / "donate_button.png"
     header_template = template_dir / "donation_resource_header.png"
@@ -350,13 +417,15 @@ def _run_troop_donation_requests(
             )
 
         taps = 0
+        swipes = 0
+        row_at_end = swipe is None
         while True:
             frame = capture("troop_donation_dialog_scan")
             header = match_donation_header(frame)
             if header.center is None:
                 log(
                     "[TROOP DONATION] Donation dialog closed after the "
-                    f"donation sequence ({taps} card taps)."
+                    f"donation sequence ({taps} card taps, {swipes} swipes)."
                 )
                 break
             if taps == MAX_DONATION_TAPS_PER_REQUEST:
@@ -366,36 +435,67 @@ def _run_troop_donation_requests(
                 )
 
             cards = _active_donation_cards(frame, header.center)
-            if not cards:
+            mid_scroll = swipes > 0 and not row_at_end
+            if cards and not mid_scroll:
+                _raise_if_cancelled(cancel_check)
+                card = cards[0]
+                tap_card(*card)
+                taps += 1
                 log(
-                    "[TROOP DONATION] No colored donation cards remain; "
-                    "waiting for the game to close the dialog."
+                    f"[TROOP DONATION] Tapped available donation card "
+                    f"{card} ({taps}/{MAX_DONATION_TAPS_PER_REQUEST})."
                 )
-                deadline = time.monotonic() + timeout_seconds
-                while time.monotonic() < deadline:
-                    _sleep_with_cancellation(
-                        min(poll_interval_seconds, max(0.0, deadline - time.monotonic())),
-                        cancel_check,
-                    )
-                    frame = capture("troop_donation_wait_for_close")
-                    if not match_donation_header(frame).found:
-                        break
-                else:
-                    raise DonationScreenRecoveryRequired(
-                        "Stopped safely: no donation cards were available, "
-                        "but the donation dialog did not close."
-                    )
-                break
+                _sleep_with_cancellation(
+                    min(poll_interval_seconds, DONATION_CARD_TAP_WAIT_SECONDS),
+                    cancel_check,
+                )
+                continue
 
-            _raise_if_cancelled(cancel_check)
-            card = cards[0]
-            tap(*card)
-            taps += 1
+            if not row_at_end and swipes < MAX_DONATION_SWIPES_PER_REQUEST:
+                points = _donation_swipe_points(header.center)
+                _raise_if_cancelled(cancel_check)
+                swipe(*points)
+                swipes += 1
+                log(
+                    f"[TROOP DONATION] Swiped troop cards left "
+                    f"{swipes}/{MAX_DONATION_SWIPES_PER_REQUEST} "
+                    f"({points[0]},{points[1]}) -> ({points[2]},{points[3]}); "
+                    f"colored cards seen={len(cards)}."
+                )
+                _sleep_with_cancellation(swipe_settle_seconds, cancel_check)
+                after = capture("troop_donation_after_swipe")
+                change = _donation_troop_row_change(frame, after, header.center)
+                log(f"[TROOP DONATION] Troop row change after swipe: {change:.2f}.")
+                if change < DONATION_ROW_MOVED_MIN_DIFF:
+                    row_at_end = True
+                    log("[TROOP DONATION] Troop row did not move; reached its end.")
+                continue
+            if mid_scroll:
+                row_at_end = True
+                log("[TROOP DONATION] Swipe limit reached; treating the row as at its end.")
+                continue
+
             log(
-                f"[TROOP DONATION] Tapped available donation card "
-                f"{card} ({taps}/{MAX_DONATION_TAPS_PER_REQUEST})."
+                "[TROOP DONATION] No colored donation cards remain; "
+                "waiting for the game to close the dialog."
             )
-            _sleep_with_cancellation(poll_interval_seconds, cancel_check)
+            deadline = time.monotonic() + timeout_seconds
+            while time.monotonic() < deadline:
+                _sleep_with_cancellation(
+                    min(poll_interval_seconds, max(0.0, deadline - time.monotonic())),
+                    cancel_check,
+                )
+                frame = capture("troop_donation_wait_for_close")
+                if not match_donation_header(frame).found:
+                    break
+            else:
+                raise DonationScreenRecoveryRequired(
+                    "Stopped safely: no donation cards were available, "
+                    "but the donation dialog did not close."
+                )
+            break
+
+        _sleep_with_cancellation(chat_settle_seconds, cancel_check)
 
 
 def _run_troop_request_preflight(
@@ -411,6 +511,8 @@ def _run_troop_request_preflight(
     cancel_check: Callable[[], bool] | None,
     troop_requests_enabled: bool = True,
     troop_donation_enabled: bool = False,
+    swipe: Callable[[int, int, int, int], Any] | None = None,
+    card_tap: Callable[[int, int], Any] | None = None,
 ) -> Any:
     """Run enabled clan modules in one chat visit, donating before requesting."""
     template_dir = project_dir / "assets" / REQUEST_TROOPS_TEMPLATE_DIR
@@ -484,6 +586,8 @@ def _run_troop_request_preflight(
             timeout_seconds=timeout_seconds,
             poll_interval_seconds=poll_interval_seconds,
             cancel_check=cancel_check,
+            swipe=swipe,
+            card_tap=card_tap,
         )
 
     if troop_requests_enabled:
@@ -656,6 +760,8 @@ def run_attack_button_sequence(
     troop_requests_enabled: bool = False,
     troop_donation_enabled: bool = False,
     save_diagnostic: Callable[[Any, str], str | Path] | None = None,
+    swipe: Callable[[int, int, int, int], Any] | None = None,
+    card_tap: Callable[[int, int], Any] | None = None,
 ) -> dict[str, Any]:
     """Tap Home Village Attack, then Find a Match, then Attack to Search.
 
@@ -721,6 +827,8 @@ def run_attack_button_sequence(
             cancel_check=cancel_check,
             troop_requests_enabled=troop_requests_enabled,
             troop_donation_enabled=troop_donation_enabled,
+            swipe=swipe,
+            card_tap=card_tap,
         )
         home = detect_attack_button(
             home_screen, template_dir=asset_dir, threshold=threshold
