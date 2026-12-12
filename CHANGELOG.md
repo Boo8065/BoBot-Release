@@ -1,5 +1,9 @@
 # What's new in BoBot
 
+## Build 0034
+
+- If Clash of Clans closes while BoBot opens the account switch list (seen with the latest game version on some emulators), BoBot now restarts the game, checks it is still on the same account, and tries the switch once more instead of stopping the worker.
+
 ## Build 0033
 
 - The change list now goes back to the first release.

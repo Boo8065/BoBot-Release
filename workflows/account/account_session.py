@@ -7,6 +7,7 @@ also owns cancellation, so ``WorkflowCancelled`` is never handled here.
 import logging
 from dataclasses import dataclass
 
+from core.runtime.lifecycle import WorkflowCancelled
 from core.state.account_rotation import ACCOUNT_IDS
 from workflows.account.account_switching import AccountVerificationRequired
 
@@ -76,12 +77,15 @@ class AccountSwitchSession:
         self._state_store.save_application_state(self._application_state)
 
     def switch_with_recovery(self, target, identity_accounts):
-        """Switch once; if the result is unclear, relaunch and verify the target."""
+        """Switch once; if the result is unclear, relaunch and verify the target.
+
+        A failure before any account row was tapped (for example, the game
+        closed while the Switch ID list opened) leaves the current account
+        loaded. The game is then restarted, the current account verified, and
+        the switch tried once more.
+        """
         try:
-            self.switcher.switch(
-                target, identity_accounts=identity_accounts,
-                before_account_tap=lambda: self.record_switch(target),
-            )
+            self._switch_once(target, identity_accounts)
         except AccountVerificationRequired as exc:
             logging.warning(
                 "[RECOVERY] Relaunching to verify pending switch to %s: %s",
@@ -95,6 +99,49 @@ class AccountSwitchSession:
                     )
 
             self._recover_game_and_verify(verify_target)
+
+    def _switch_once(self, target, identity_accounts):
+        tapped = False
+
+        def before_account_tap():
+            nonlocal tapped
+            tapped = True
+            self.record_switch(target)
+
+        try:
+            self.switcher.switch(
+                target, identity_accounts=identity_accounts,
+                before_account_tap=before_account_tap,
+            )
+        except (WorkflowCancelled, AccountVerificationRequired):
+            raise
+        except RuntimeError as exc:
+            if tapped:
+                raise
+            current = self._application_state["last_active_account"]
+            logging.warning(
+                "[RECOVERY] Could not open the Switch ID list before any account "
+                "was tapped; restarting the game, verifying %s, and retrying the "
+                "switch to %s once: %s",
+                current, target, exc,
+            )
+            candidates = tuple(dict.fromkeys((current, *identity_accounts)))
+
+            def verify_current():
+                observed = self.switcher.verify_account(candidates)
+                if observed != current:
+                    # A plain RuntimeError: a failed restart attempt, not an
+                    # unclear switch to the target.
+                    raise RuntimeError(
+                        f"Expected {current} before retrying the switch to "
+                        f"{target}; found {observed}."
+                    )
+
+            self._recover_game_and_verify(verify_current)
+            self.switcher.switch(
+                target, identity_accounts=identity_accounts,
+                before_account_tap=lambda: self.record_switch(target),
+            )
 
     def discover_accounts(self):
         """Read the Switch ID roster and sync the saved profiles to it."""
