@@ -8,9 +8,9 @@ from typing import Any, Callable
 
 import cv2
 
-from core.device_safety import require_device_interaction_enabled
-from core.lifecycle import WorkflowCancelled
-from vision.image_input import load_image
+from core.device.device_safety import require_device_interaction_enabled
+from core.runtime.lifecycle import WorkflowCancelled
+from vision.common.image_input import load_image
 
 
 POPUP_NAME = "BUILDER_BASE_STAR_BONUS"

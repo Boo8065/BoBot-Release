@@ -4,6 +4,7 @@ Three visual worker selectors sit above the six approved navigation tabs.
 Each worker has an independent Dashboard and emulator selection.
 """
 
+from contextlib import nullcontext
 from pathlib import Path
 from functools import partial
 
@@ -23,9 +24,9 @@ from PySide6.QtWidgets import (
 )
 
 from version import PROJECT_NAME, VERSION, BUILD_ID
-from core.account_rotation import ACCOUNT_IDS
-from core.state_models import new_account_state
-from core.state_store import StateStoreError
+from core.state.account_rotation import ACCOUNT_IDS
+from core.state.state_models import new_account_state
+from core.state.state_store import StateStoreError
 
 from gui.emulator_settings import EmulatorSettings, scan_folders, worker_instances
 from gui.services.emulator_window_visibility import (
@@ -72,7 +73,8 @@ class BoBotMainWindow(QMainWindow):
     WORKER_COUNT = 3
 
     def __init__(self, parent=None, *, state_store=None, discover_emulators=None, scan_instances=None,
-                 worker_stores=None, profile_replacement=None, launch_assigned_emulator=False):
+                 worker_stores=None, profile_replacement=None, launch_assigned_emulator=False,
+                 worker_write_guards=None, shared_write_guard=nullcontext):
         super().__init__(parent)
         self._state_store = state_store
         self._scan_instances = scan_instances
@@ -143,9 +145,13 @@ class BoBotMainWindow(QMainWindow):
         # Three separate visual dashboards, one for each worker selector.
         stores = worker_stores or [state_store] * self.WORKER_COUNT
         self._worker_stores = stores
+        write_guards = worker_write_guards or [nullcontext] * len(stores)
+        self._worker_write_guards = write_guards
+        self._shared_write_guard = shared_write_guard
         self.dashboard_tabs = [
             DashboardTab(
                 worker_number=number, state_store=store,
+                write_guard=write_guards[number - 1] if number <= len(write_guards) else nullcontext,
                 discover_emulators=discover_emulators,
                 managed_emulator=scan_instances is not None,
                 log_path=store.profiles_root.parent / "bot.log" if worker_stores is not None else None,
@@ -164,10 +170,11 @@ class BoBotMainWindow(QMainWindow):
         self.dashboard_tab = self.dashboard_tabs[0]
 
         profile_stores = stores if worker_stores is not None else stores[:1]
+        profile_write_guards = worker_write_guards or [nullcontext] * len(profile_stores)
         self._worker_views = []
-        for store in profile_stores:
-            attack = AttackSettingsTab(state_store=store)
-            accounts = AccountsTab(state_store=store)
+        for store, write_guard in zip(profile_stores, profile_write_guards):
+            attack = AttackSettingsTab(state_store=store, write_guard=write_guard)
+            accounts = AccountsTab(state_store=store, write_guard=write_guard)
             build = BuildTab()
             build.account_combo.setModel(attack.account_combo.model())
             build.account_combo.setCurrentIndex(attack.account_combo.currentIndex())
@@ -204,6 +211,8 @@ class BoBotMainWindow(QMainWindow):
         self.worker_tabs.currentChanged.connect(self._apply_worker_tab_accent)
         if worker_stores is not None:
             self.worker_tabs.currentChanged.connect(self._select_worker_views)
+        self.worker_tabs.currentChanged.connect(self._show_worker_events)
+        self._show_worker_events(self.worker_tabs.currentIndex())
 
         self.setStyleSheet(DARK_THEME)
         self._close_after_worker = False
@@ -239,6 +248,14 @@ class BoBotMainWindow(QMainWindow):
         for stack in self._profile_stacks:
             stack.setCurrentIndex(index)
         self._refresh_account_tabs(self.tabs.currentIndex())
+
+    def _show_worker_events(self, index):
+        stores, guards = self._worker_stores, self._worker_write_guards
+        self.worker_settings_tab.show_worker(
+            index + 1,
+            stores[index] if index < len(stores) else None,
+            guards[index] if index < len(guards) else nullcontext,
+        )
 
     def _reset_all_cycles_for_selected_worker(self):
         """Reset saved cycle progress for every registered account on this worker."""
@@ -296,9 +313,18 @@ class BoBotMainWindow(QMainWindow):
             return
 
         try:
-            for account_state in registered:
-                store.save_account_state(account_state)
-        except (OSError, StateStoreError, ValueError) as exc:
+            guard = self._worker_write_guards[index] if index < len(self._worker_write_guards) else nullcontext
+            with guard():
+                application = store.load_application_state()
+                if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
+                    raise StateStoreError(f"Stop Worker {worker_number} before resetting its account cycles.")
+                for account_state in registered:
+                    latest = store.load_account_state(account_state["account_id"])
+                    latest["cycle_progress"] = account_state["cycle_progress"]
+                    latest["builder_base"] = account_state["builder_base"]
+                    latest["last_operation"] = account_state["last_operation"]
+                    store.save_account_state(latest)
+        except (OSError, RuntimeError, StateStoreError, ValueError) as exc:
             QMessageBox.warning(self, "Reset All Account Cycles", str(exc))
             return
 
@@ -316,6 +342,8 @@ class BoBotMainWindow(QMainWindow):
         dialog = EmulatorSettings(
             self._state_store, self._scan_instances, lambda: any(c.is_active for c in self._controllers),
             self._refresh_worker_emulators, self, profile_replacement=self._profile_replacement,
+            worker_write_guards=self._worker_write_guards,
+            shared_write_guard=self._shared_write_guard,
         )
         dialog.exec()
         dialog.deleteLater()
@@ -410,6 +438,8 @@ class BoBotMainWindow(QMainWindow):
             self._refresh_attack_profiles(self.attack_settings_tab, self.build_tab)
         elif tab == self.accounts_tab:
             self.accounts_tab.refresh_profiles()
+        elif tab == self.worker_settings_tab:
+            self.worker_settings_tab.refresh_events()
 
     @staticmethod
     def _refresh_attack_profiles(attack, build):

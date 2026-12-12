@@ -8,19 +8,26 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 
-from core.account_rotation import ACCOUNT_IDS, verified_roster_names
-from core.device_io import run_adb_command
-from core.device_safety import DEVICE_INTERACTION_ENV, require_device_interaction_enabled
-from core.emulator_discovery import is_local_emulator_serial, list_connected_emulators
-from core.emulator_instances import scan_emulator_instances, wait_for_assigned_emulator
-from core.memu_switch_capture import capture_memu_switch_frame
-from core.runtime_environment import create_runtime_environment
-from core.state_store import StateStore
-from core.worker_storage import local_lock, migrate_worker_one, worker_root, worker_session
+from core.state.account_rotation import ACCOUNT_IDS, verified_roster_names
+from core.device.device_io import run_adb_command
+from core.device.device_safety import DEVICE_INTERACTION_ENV, require_device_interaction_enabled
+from core.device.emulator_discovery import (
+    is_local_emulator_serial,
+    list_connected_emulators,
+)
+from core.device.emulator_instances import (
+    scan_emulator_instances,
+    wait_for_assigned_emulator,
+)
+from core.screenshot.memu_switch_capture import capture_memu_switch_frame
+from core.runtime.runtime_environment import create_runtime_environment
+from core.state.state_store import StateStore
+from core.state.worker_storage import local_lock, migrate_worker_one, worker_root, worker_session
 
 
 def ensure_multitouch_helper(project, adb_path, device):
@@ -132,24 +139,32 @@ def run():
 
 
 def scan_roster(project, worker, device):
-    from core.screenshot_capture import capture_screenshot_frame
-    from vision.home_village_verification import verify_home_village
-    from workflows.account_switching import AccountSwitcher
+    from core.screenshot.screenshot_capture import capture_screenshot_frame
+    from vision.home_village.home_village_verification import verify_home_village
+    from workflows.account.account_switching import AccountSwitcher
 
     directory = worker_root(project, worker)
     runtime = create_runtime_environment(project, device_id=device, worker_dir=directory)
     if device not in list_connected_emulators(runtime.adb_path):
         raise RuntimeError(f"{device} is no longer connected.")
 
-    def capture(_label, timeout=10):
-        return capture_screenshot_frame(runtime.adb_path, device, timeout)
+    def capture(_label, timeout_seconds=10):
+        return capture_screenshot_frame(runtime.adb_path, device, timeout_seconds)
 
-    def verify_home():
+    def verify_home(timeout_seconds=None):
+        deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
         result = verify_home_village(
             str(runtime.adb_path), device, runtime.screenshots_dir,
+            **({"timeout_seconds": min(10.0, timeout_seconds)} if timeout_seconds is not None else {}),
             on_log=lambda line: print(line, file=sys.stderr),
-            capture_frame_fn=lambda timeout: capture("roster_home", timeout),
+            capture_frame_fn=lambda timeout: capture(
+                "roster_home",
+                timeout_seconds=min(timeout, max(0.001, deadline - time.monotonic()))
+                if deadline is not None else timeout,
+            ),
         )
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Home Village verification exceeded the account verification deadline.")
         if result.state != "HOME_VILLAGE_CANDIDATE":
             raise RuntimeError("Open Clash of Clans at Home Village on the assigned emulator and scan again.")
 

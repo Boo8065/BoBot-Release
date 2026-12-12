@@ -8,8 +8,8 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 from PySide6.QtWidgets import QMessageBox
 
-from core.account_rotation import ACCOUNT_IDS
-from core.state_store import StateStoreError
+from core.state.account_rotation import ACCOUNT_IDS
+from core.state.state_store import StateStoreError
 
 
 _STATUS_PREFIX = "BOBOT_DASHBOARD_STATUS "

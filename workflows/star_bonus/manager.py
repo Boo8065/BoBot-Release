@@ -9,9 +9,9 @@ from typing import Any
 
 import numpy as np
 
-from core.lifecycle import DonationScreenRecoveryRequired, ScoutingLimitReached, WorkflowCancelled
+from core.runtime.lifecycle import DonationScreenRecoveryRequired, ScoutingLimitReached, WorkflowCancelled
 from core.screen_state.coordinator import ScreenStateResult
-from vision.star_bonus_detection import (
+from vision.home_village.star_bonus_detection import (
     detect_star_bonus_screen,
 )
 from workflows.star_bonus.chest_handler import (

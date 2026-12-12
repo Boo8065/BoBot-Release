@@ -10,91 +10,113 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 
-from core.account_rotation import ACCOUNT_IDS, account_switch_settings, next_account, reconcile_account_profiles
-from core.device_io import run_adb_command
-from core.device_safety import (
+from core.state.account_rotation import (
+    ACCOUNT_IDS,
+    account_switch_settings,
+    next_account,
+    reconcile_account_profiles,
+    recover_interrupted_profile_replacement,
+)
+from core.device.device_io import run_adb_command
+from core.device.device_safety import (
     require_device_interaction_enabled as require_device_interaction_enabled,
 )
-from core.game_recovery import run_game_recovery
-from core.home_village_zoom import (
+from core.recovery.game_recovery import run_game_recovery
+from core.gestures.home_village_zoom import (
     send_builder_base_phase1_pinch_zoom_out as _send_builder_base_phase1_pinch_zoom_out,
     send_centered_pinch_zoom_in as _send_centered_pinch_zoom_in,
     send_centered_pinch_zoom_out as _send_centered_pinch_zoom_out,
 )
-from core.human_timing import human_pause, timing_range_from_env
-from core.lifecycle import (
-    DonationScreenRecoveryRequired,
+from core.runtime.human_timing import human_pause, timing_range_from_env
+from core.runtime.lifecycle import (
     LifecycleManager,
     LifecycleState,
-    ScoutingLimitReached,
     ScreenRecoveryRequired,
     WorkflowCancelled,
 )
-from core.pre_attack_gesture import run_pre_attack_gestures
-from core.runtime_environment import (
+from core.gestures.pre_attack_gesture import run_pre_attack_gestures
+from core.runtime.runtime_environment import (
     create_runtime_environment,
     initialize_runtime_environment,
 )
-from core.session_checkpoints import build_operation_progress_callback
-from core.state_models import (
-    DEFAULT_ATTACK_RANGES,
-    DEFAULT_CYCLE_ATTACKS,
+from core.state.session_checkpoints import build_operation_progress_callback
+from core.state.state_models import (
     DEFAULT_MAX_SCOUT_VILLAGES,
-    MAX_CYCLE_ATTACKS,
+    worker_event_settings,
 )
 from core.screen_state.coordinator import PostReturnScreenCoordinator, STAR_BONUS_REWARD_STATES
 from core.screen_state.connection_lost import detect_connection_lost
-from core.screen_monitor import ScreenMonitor
+from core.runtime.screen_monitor import ScreenMonitor
 from core.screen_state.popup_handler import dismiss_home_village_popup
 from core.screenshot import ScreenshotDebugSaver, ScreenshotManager
-from core.screenshot_capture import (
+from core.screenshot.screenshot_capture import (
     capture_screenshot_frame as capture_frame_from_adb,
 )
-from core.screenshot_capture import (
+from core.screenshot.screenshot_capture import (
     save_screenshot_diagnostic,
 )
-from core.state_store import StateStore
-from core.worker_storage import migrate_worker_one, worker_root, worker_session
-from core.memu_switch_capture import capture_memu_switch_frame
-from core.timing import WaitPolicy, wait_until
+from core.state.state_store import StateStore
+from core.state.worker_storage import migrate_worker_one, worker_root, worker_session
+from core.screenshot.memu_switch_capture import capture_memu_switch_frame
+from core.runtime.timing import WaitPolicy, wait_until
 from version import BUILD_ID
-from vision.attack_flow_detection import (
+from vision.home_village.attack_flow_detection import (
     detect_button_template,
     run_attack_button_sequence,
 )
-from vision.home_village_verification import verify_home_village
-from vision.live_resource_validation import validate_live_resources
-from vision.player_resource_hud import read_player_resource_hud
-from vision.resource_collection_execution import (
+from vision.home_village.home_village_verification import verify_home_village
+from vision.resources.live_resource_validation import validate_live_resources
+from vision.resources.player_resource_hud import read_player_resource_hud
+from vision.resources.resource_collection_execution import (
     CollectionExecutionResult,
     build_one_per_resource_plan,
     execute_one_per_resource,
 )
-from vision.resource_detection import ResourceDetectionResult
-from vision.resource_profile_store import save_player_resource_snapshot
-from vision.star_bonus_detection import detect_star_bonus_screen
-from workflows.account_switching import AccountSwitcher, AccountVerificationRequired
-from workflows.attack_workflow import run_attack_workflow
-from workflows.builder_base_callbacks import build_builder_base_runtime_callbacks
-from workflows.builder_base_navigation import detect_home_village_combined, navigate_to_home_village
-from workflows.builder_base_runtime import should_run_builder_base
-from workflows.builder_base_workflow import run_builder_base_workflow
-from workflows.battle_workflow import run_battle_workflow
-from workflows.farming_cycle import (
-    FarmingCycleResult,
+from vision.resources.resource_detection import ResourceDetectionResult
+from vision.resources.resource_profile_store import save_player_resource_snapshot
+from vision.home_village.star_bonus_detection import detect_star_bonus_screen
+from workflows.account.account_session import (
+    AccountSwitchSession,
+    run_account_switch_startup,
+)
+from workflows.account.account_switching import (
+    AccountSwitcher,
+    AccountVerificationRequired as AccountVerificationRequired,
+)
+from workflows.home_village.attack_workflow import run_attack_workflow
+from workflows.builder_base.builder_base_callbacks import (
+    build_builder_base_runtime_callbacks,
+)
+from workflows.builder_base.builder_base_navigation import detect_home_village_combined, navigate_to_home_village
+from workflows.builder_base.builder_base_workflow import run_builder_base_workflow
+from workflows.home_village.battle_workflow import run_battle_workflow
+from workflows.session.cycle_reports import (
+    save_builder_return_report,
+    save_resource_check_report,
+)
+from workflows.session.farming_cycle import (
     HOME_VILLAGE_VERIFICATION,
-    evaluate_storage_completion,
     run_farming_cycle,
 )
-from workflows.home_village_callbacks import build_home_village_runtime_callbacks
-from workflows.home_village_status import check_village_status
-from workflows.clan_capital_collection import collect_clan_capital_gold
-from workflows.runtime_screen_recovery import RuntimeScreenRecovery
-from workflows.post_battle_rewards import handle_post_battle_rewards
-from workflows.resources import run_resource_workflow
+from workflows.home_village.home_village_callbacks import (
+    build_home_village_runtime_callbacks,
+)
+from workflows.home_village.home_village_status import check_village_status
+from workflows.home_village.clan_capital_collection import collect_clan_capital_gold
+from workflows.events.crafting import run_crafting_check
+from workflows.events.pick_a_reward import build_popup_handler
+from workflows.session.runtime_screen_recovery import RuntimeScreenRecovery
+from workflows.home_village.post_battle_rewards import handle_post_battle_rewards
+from workflows.home_village.resources import run_resource_workflow
+from workflows.session.session_cycle import (
+    CycleActions,
+    CycleEnd,
+    CycleSettings,
+    SessionCycle,
+)
+from workflows.session.session_recovery import SessionRecovery, verify_active_account
 from workflows.star_bonus.manager import run_star_bonus_manager
-from workflows.startup import (
-    StartupScreenUnverified,
+from workflows.session.startup import (
     run_startup_workflow,
     stop_game_process,
 )
@@ -621,45 +643,34 @@ def _run_application(
             try_builder_base_return=try_startup_builder_base_return,
         )
 
-    def pause_failed_recovery(reason):
-        if pause_event is None:
-            raise RuntimeError(reason)
-        try:
-            destination = SCREENSHOTS / "recovery" / f"unverified_{datetime.now():%Y%m%d_%H%M%S_%f}.png"
-            save_screenshot_diagnostic(capture_screenshot_frame("recovery_unverified"), destination)
-            logging.warning("[RECOVERY] Saved unresolved screen to %s", destination)
-        except Exception:
-            logging.exception("[RECOVERY] Could not save the unresolved screen.")
-        pause_event.set()
-        logging.warning("[RECOVERY] Dashboard paused: %s", reason)
-        wait_if_paused()
-
-    def recover_game_and_verify(verify=None):
-        def startup():
-            result = run_startup_once(skip_force_stop=True)
-            if getattr(result, "state", None) != HOME_VILLAGE_VERIFICATION:
-                raise RuntimeError("Clash of Clans reopened without a verified Home Village.")
-            return result if verify is None else verify()
-
-        while True:
-            result = run_game_recovery(
-                startup=startup, prepare=prepare_recovery_attempt,
-                cancel_check=shutdown_event.is_set, logger=logging,
-            )
-            if result.cancelled:
-                raise WorkflowCancelled(result.reason or "Recovery cancelled.")
-            if result.success:
-                return result.startup_result
-            pause_failed_recovery(result.reason or "Recovery could not verify the screen.")
+    # Callables that are defined later or replaced in tests are looked up when
+    # recovery runs, not when this object is built.
+    session_recovery = SessionRecovery(
+        run_startup_once=run_startup_once,
+        prepare_recovery_attempt=prepare_recovery_attempt,
+        run_game_recovery=lambda **kwargs: run_game_recovery(**kwargs),
+        verify_active_account=lambda: verify_recovered_active_account(),
+        home_village_state=HOME_VILLAGE_VERIFICATION,
+        shutdown_event=shutdown_event,
+        lifecycle=lifecycle,
+        screen_monitor=screen_monitor,
+        observe_screen=observe_startup_screen,
+        mark_camera_prepared=lambda: (
+            home_village_callbacks.mark_startup_camera_prepared()
+        ),
+        wait_if_paused=wait_if_paused,
+        capture_frame=lambda label: capture_screenshot_frame(label),
+        save_frame=lambda frame, path: save_screenshot_diagnostic(frame, path),
+        screenshots_dir=SCREENSHOTS,
+        requested_stop_reason=requested_stop_reason,
+        pause_event=pause_event,
+        keep_loaded_game=keep_loaded_game,
+        operation_progress_callback=operation_progress_callback,
+    )
+    recover_runtime_screen = session_recovery.recover_runtime_screen
 
     try:
-        try:
-            startup_result = run_startup_once(reuse_foreground=True)
-        except StartupScreenUnverified as exc:
-            if pause_event is None and not keep_loaded_game:
-                raise
-            logging.warning("[RECOVERY] Startup could not verify the current screen: %s", exc)
-            startup_result = recover_game_and_verify()
+        startup_result = session_recovery.start()
     except WorkflowCancelled:
         reason = (
             requested_stop_reason
@@ -776,14 +787,23 @@ def _run_application(
         return frame
 
     switcher = None
+    active_account = (
+        application_state.get("last_active_account")
+        if isinstance(application_state, dict)
+        else None
+    )
     if application_state is not None:
         if startup_account is not None or switching_enabled or pending_switch is not None or (
             pause_event is not None and keep_loaded_game
         ):
             active_account = application_state["last_active_account"]
-            switch_config = application_state["shared_settings"].setdefault("account_switching", {})
 
-            def verify_switch_home():
+            def verify_switch_home(timeout_seconds=None):
+                verification_deadline = (
+                    time.monotonic() + timeout_seconds
+                    if timeout_seconds is not None
+                    else None
+                )
                 popup_tapped = False
 
                 def tap_switch_popup(x, y):
@@ -794,17 +814,22 @@ def _run_application(
                 def capture_switch_home(timeout):
                     if shutdown_event.is_set():
                         raise WorkflowCancelled("Account switch verification cancelled.")
-                    deadline = time.monotonic() + timeout
+                    step_deadline = time.monotonic() + timeout
+                    if verification_deadline is not None:
+                        step_deadline = min(step_deadline, verification_deadline)
+                    remaining = step_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(["adb", "screencap"], timeout)
                     frame = managed_capture_screenshot_frame(
-                        "account_switch_home", timeout_seconds=timeout,
+                        "account_switch_home", timeout_seconds=remaining,
                     )
-                    if popup_tapped or deadline - time.monotonic() <= 0.75:
+                    if popup_tapped or step_deadline - time.monotonic() <= 0.75:
                         return frame
                     if classify_startup_reward_screen(frame).state in STAR_BONUS_REWARD_STATES:
                         return frame
 
                     def capture_popup_check(label):
-                        remaining = deadline - time.monotonic()
+                        remaining = step_deadline - time.monotonic()
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(["adb", "screencap"], timeout)
                         return managed_capture_screenshot_frame(label, timeout_seconds=remaining)
@@ -818,12 +843,22 @@ def _run_application(
                 for _ in range(4):
                     if shutdown_event.is_set():
                         raise WorkflowCancelled("Account switch verification cancelled.")
+                    remaining = (
+                        verification_deadline - time.monotonic()
+                        if verification_deadline is not None
+                        else None
+                    )
+                    if remaining is not None and remaining <= 0:
+                        raise subprocess.TimeoutExpired(["adb", "screencap"], timeout_seconds)
                     verification = verify_home_village(
                         str(ADB), DEVICE, SCREENSHOTS, on_log=logging.info,
+                        **({"timeout_seconds": min(10.0, remaining)} if remaining is not None else {}),
                         capture_frame_fn=capture_switch_home,
                     )
                     if verification.state == HOME_VILLAGE_VERIFICATION:
                         return
+                    if verification_deadline is not None and time.monotonic() >= verification_deadline:
+                        raise subprocess.TimeoutExpired(["adb", "screencap"], timeout_seconds)
                 require_home_village_verified(verification)
 
             memu_window = os.environ.get("BOBOT_MEMU_SWITCH_WINDOW")
@@ -839,91 +874,30 @@ def _run_application(
                 capture_switch_list=partial(capture_memu_switch_frame, memu_window) if memu_window else None,
             )
 
-            def record_switch(target):
-                switch_config.setdefault("accounts", {}).setdefault(target, False)
-                switch_config["pending"] = target
-                state_store.save_application_state(application_state)
-                if dashboard_status is not None:
-                    dashboard_status(None, {})
-
-            def commit_switch(target):
-                application_state["last_active_account"] = target
-                switch_config.pop("pending", None)
-                state_store.save_application_state(application_state)
-                logging.info("[ACCOUNT SWITCH] Verified %s; loading its saved settings and progress.", target)
-
-            def switch_with_recovery(target, identity_accounts):
-                try:
-                    switcher.switch(
-                        target, identity_accounts=identity_accounts,
-                        before_account_tap=lambda: record_switch(target),
-                    )
-                except AccountVerificationRequired as exc:
-                    logging.warning("[RECOVERY] Relaunching to verify pending switch to %s: %s", target, exc)
-
-                    def verify_target():
-                        if switcher.verify_account(identity_accounts) != target:
-                            raise AccountVerificationRequired(f"Pending account {target} is still unverified.")
-
-                    recover_game_and_verify(verify_target)
-
+            account_session = AccountSwitchSession(
+                switcher=switcher,
+                state_store=state_store,
+                application_state=application_state,
+                recover_game_and_verify=session_recovery.recover_game_and_verify,
+                reconcile_profiles=reconcile_account_profiles,
+                dashboard_status=dashboard_status,
+                worker_number=WORKER_NUMBER,
+            )
             try:
-                switcher.account_names = {
-                    slot: name for slot in ACCOUNT_IDS
-                    if (name := state_store.load_account_state(slot).get("village_name"))
-                }
-
-                def discover_accounts():
-                    roster = switcher.scan_roster(discover=True)
-                    updates = reconcile_account_profiles(state_store, roster)
-                    switcher.account_names = {
-                        slot: state_store.load_account_state(slot)["village_name"] for slot in roster
-                    }
-                    logging.info(
-                        "[ACCOUNT ROSTER] Verified %d Switch ID accounts. Profiles updated: %d.",
-                        len(roster), len(updates),
-                    )
-                    print("BOBOT_ACCOUNT_ROSTER_SYNC", flush=True)
-
-                if startup_account is not None:
-                    wait_if_paused()
-                    discover_accounts()
-                    if startup_account not in switcher.account_names:
-                        raise RuntimeError(f"The selected slot {startup_account} is absent from Switch ID.")
-                    switcher.validate_registration((startup_account,))
-                    logging.info("[ACCOUNT SWITCH] Dashboard startup target is %s.", startup_account)
-                    switch_with_recovery(startup_account, (startup_account,))
-                    commit_switch(startup_account)
+                switch_startup = run_account_switch_startup(
+                    account_session,
+                    state_store=state_store,
+                    account_state=account_state,
+                    active_account=active_account,
+                    startup_account=startup_account,
+                    switching_enabled=switching_enabled,
+                    switch_accounts=switch_accounts,
+                    pending_switch=pending_switch,
+                    keep_loaded_game=keep_loaded_game,
+                    wait_if_paused=wait_if_paused,
+                )
+                if switch_startup.switched:
                     return _ACCOUNT_SWITCHED
-                if switching_enabled and not keep_loaded_game:
-                    discover_accounts()
-                    account_state["village_name"] = state_store.load_account_state(active_account)["village_name"]
-                identities = tuple(dict.fromkeys(
-                    [active_account, *(account for account, enabled in switch_accounts.items() if enabled),
-                     *([pending_switch] if pending_switch is not None else [])]
-                ))
-                switcher.validate_registration(identities)
-                observed_account = active_account
-                if not keep_loaded_game or pending_switch is not None:
-                    candidates = (active_account, pending_switch) if pending_switch else (active_account,)
-                    try:
-                        observed_account = switcher.verify_account(candidates)
-                    except AccountVerificationRequired:
-                        observed_account = recover_game_and_verify(
-                            lambda: switcher.verify_account(candidates)
-                        )
-                if pending_switch is not None:
-                    if observed_account == pending_switch:
-                        commit_switch(pending_switch)
-                        return _ACCOUNT_SWITCHED
-                    if switching_enabled and switch_accounts.get(pending_switch):
-                        switch_with_recovery(pending_switch, identities)
-                        commit_switch(pending_switch)
-                        return _ACCOUNT_SWITCHED
-                    switch_config.pop("pending", None)
-                    state_store.save_application_state(application_state)
-                if observed_account != active_account:
-                    raise RuntimeError("The loaded account differs from the saved active account.")
                 account_verified = True
             except WorkflowCancelled:
                 if shutdown_event.is_set():
@@ -1089,10 +1063,8 @@ def _run_application(
             })
         return hud
 
-    donation_suspended = False
-
     def enter_attack(**kwargs):
-        if donation_suspended:
+        if session_recovery.donation_suspended:
             kwargs["troop_donation_enabled"] = False
         return run_attack_button_sequence(**kwargs)
 
@@ -1103,6 +1075,15 @@ def _run_application(
             account_id=account_state["account_id"] if account_state else "account_1",
         )
 
+    event_settings = worker_event_settings(application_state)
+    logging.info(
+        "[EVENTS] Pick a Reward: %s",
+        "ENABLED" if event_settings["pick_a_reward"] else "DISABLED",
+    )
+    logging.info(
+        "[EVENTS] Crafting Event: %s",
+        "ENABLED" if event_settings["crafting_event"] else "DISABLED",
+    )
     home_village_callbacks = build_home_village_runtime_callbacks(
         project_dir=PROJECT,
         adb_path=ADB,
@@ -1150,6 +1131,16 @@ def _run_application(
         managed_verify_home_village=managed_verify_home_village_for_star_bonus,
         verify_star_bonus_post_return_home=managed_verify_home_village_for_star_bonus,
         handle_late_reward=handle_late_reward,
+        handle_battle_popup=build_popup_handler(
+            enabled=event_settings["pick_a_reward"],
+            capture=lambda: screenshot_manager.capture("pick_a_reward"),
+            tap=lambda x, y: adb("shell", "input", "tap", str(x), str(y), timeout=5),
+            project_dir=PROJECT,
+            screenshots_dir=SCREENSHOTS,
+            logger=logging,
+            # Console Stop waits for the battle to end, so keep clearing popups.
+            cancel_check=shutdown_event.is_set if pause_event is not None else None,
+        ),
         stop_immediately=pause_event is not None,
         star_bonus_manager=run_star_bonus_manager,
         observe_screen=observe_startup_screen,
@@ -1159,6 +1150,21 @@ def _run_application(
     )
     def resource_step():
         return home_village_callbacks.resource_step()
+
+    status_screens_saved = set()
+
+    def save_status_screen(frame, tab):
+        # One screen per tab in each account session keeps the folder small.
+        if tab in status_screens_saved:
+            return
+        status_screens_saved.add(tab)
+        screenshot_debug_saver.save(
+            frame,
+            SCREENSHOTS / "debug" / (
+                f"village_status_{tab}_{datetime.now():%Y%m%d_%H%M%S}.png"
+            ),
+            reason=f"Village status: {tab} not clear",
+        )
 
     def refresh_dashboard_village_status(checkpoint):
         if dashboard_status is None:
@@ -1175,6 +1181,7 @@ def _run_application(
                         "shell", "input", "tap", str(x), str(y)
                     ),
                     cancelled=shutdown_event.is_set,
+                    save_problem_screen=save_status_screen,
                 )
                 dashboard_status(
                     account_state["account_id"], {}, village=status
@@ -1223,199 +1230,35 @@ def _run_application(
         )
         return 0
 
-    def recover_runtime_screen(exc):
-        """Restart from a safe boundary and return to the same cycle."""
-        nonlocal donation_suspended
-        if shutdown_event.is_set():
-            raise WorkflowCancelled("Console Ctrl+C during screen recovery")
-
-        if isinstance(exc, ScoutingLimitReached):
-            screen_monitor.request_recovery(
-                workflow="home_village",
-                operation="scouting_limit",
-                reason=str(exc),
-            )
-        if isinstance(exc, DonationScreenRecoveryRequired):
-            logging.warning("[RECOVERY] Relaunching after a stuck donation dialog: %s", exc)
-
-            def verify_active():
-                if switcher is not None and active_account in switcher.account_names:
-                    if switcher.verify_account((active_account,)) != active_account:
-                        raise AccountVerificationRequired("Could not verify the active account after donation recovery.")
-
-            recover_game_and_verify(verify_active)
-            donation_suspended = True
-            logging.warning("[RECOVERY] Donations suspended for this account session. Resuming the saved attack slot.")
-            if operation_progress_callback is not None:
-                operation_progress_callback("recovery_completed")
-            screen_monitor.acknowledge_recovery()
-            home_village_callbacks.mark_startup_camera_prepared()
-            observe_startup_screen(
-                "recognized", workflow="runtime_recovery", operation="home_village_verified",
-                observed_screen=HOME_VILLAGE_VERIFICATION,
-            )
-            return True
-
-        if not screen_monitor.recovery_latched:
-            screen_monitor.request_recovery(
-                workflow="runtime", operation="workflow_verification", reason=str(exc),
-            )
-
-        logging.warning(
-            "[RECOVERY] Recovering at a safe workflow boundary: %s",
-            exc,
-        )
-        recovery_result = run_game_recovery(
-            startup=lambda: run_startup_once(skip_force_stop=True),
-            prepare=prepare_recovery_attempt,
-            cancel_check=shutdown_event.is_set,
-            logger=logging,
-        )
-
-        if recovery_result.cancelled:
-            reason = (
-                requested_stop_reason
-                if shutdown_event.is_set()
-                else recovery_result.reason or "Runtime recovery cancelled"
-            )
-            raise WorkflowCancelled(reason)
-
-        if not recovery_result.success:
-            if lifecycle.state in {
-                LifecycleState.STARTING,
-                LifecycleState.READY,
-                LifecycleState.RUNNING,
-            }:
-                lifecycle.transition(
-                    LifecycleState.FAILED,
-                    reason="Runtime screen recovery failed",
-                )
-            raise RuntimeError(
-                recovery_result.reason or "Runtime screen recovery failed"
-            )
-
-        if operation_progress_callback is not None:
-            operation_progress_callback("recovery_completed")
-
-        if shutdown_event.is_set():
-            raise WorkflowCancelled("Console Ctrl+C after screen recovery")
-
-        # Clear the monitor only after run_game_recovery has confirmed a
-        # fresh startup and independent Home Village verification.
-        screen_monitor.acknowledge_recovery()
-        home_village_callbacks.mark_startup_camera_prepared()
-
-        # The startup workflow's final MonitorResult was created before the
-        # latch was cleared, so that immutable result still reports
-        # recovery_required=True. Publish a new recognized result from the
-        # Home Village verification that run_game_recovery just completed.
-        observe_startup_screen(
-            "recognized",
-            workflow="runtime_recovery",
-            operation="home_village_verified",
-            observed_screen=HOME_VILLAGE_VERIFICATION,
-            reason=(
-                "Fresh startup completed and independent Home Village "
-                "verification passed."
+    def verify_recovered_active_account():
+        verify_active_account(
+            active_account=active_account,
+            state_store=state_store,
+            switcher=switcher,
+            build_switcher=lambda: AccountSwitcher(
+                project_dir=PROJECT,
+                profiles_root=state_store.profiles_root,
+                screenshots_dir=SCREENSHOTS,
+                capture=managed_capture_screenshot_frame,
+                tap=lambda x, y: adb("shell", "input", "tap", str(x), str(y)),
+                swipe_up=lambda: adb("shell", "input", "swipe", "1200", "780", "1200", "410", "500"),
+                verify_home=lambda: None,
+                cancel_check=shutdown_event.is_set,
             ),
         )
 
-        logging.warning(
-            "[RECOVERY] Home Village verified. Resuming the saved cycle "
-            "from its persisted checkpoint."
-        )
-        return True
-
-    def save_builder_return_error_artifacts(builder_result):
-        """Save the failed Builder Base return frame and a same-name report."""
-        account_id = str(account_state.get("account_id") or "unknown")
-        safe_account = "".join(
-            character if character.isalnum() or character in "-_" else "_"
-            for character in account_id
-        )
-        worker_id = str(WORKER_NUMBER or "1")
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        image_path = (
-            SCREENSHOTS / "errors"
-            / f"builder_base_return_worker_{worker_id}_{safe_account}_{timestamp}.png"
-        )
-        report_path = image_path.with_suffix(".txt")
-        screenshot_note = "not saved"
-        try:
-            frame = capture_screenshot_frame(
-                "builder_base_return_error", timeout_seconds=5,
-            )
-            save_screenshot_diagnostic(frame, image_path)
-            screenshot_note = str(image_path)
-            logging.error("[BB RETURN] Saved failed return screenshot to %s", image_path)
-        except Exception as exc:
-            screenshot_note = f"capture/save failed: {type(exc).__name__}: {exc}"
-            logging.exception("[BB RETURN] Could not save failed return screenshot.")
-
-        report = (
-            f"Worker: {worker_id}\n"
-            f"Account slot: {account_id}\n"
-            "Failure stage: Builder Base return to Home Village\n"
-            f"Verified attacks: {builder_result.attacks_completed}/"
-            f"{builder_result.attack_target}\n"
-            f"Attempts used: {builder_result.attacks_used}/"
-            f"{builder_result.attack_target}\n"
-            f"Status: {builder_result.status}\n"
-            f"Reason: {builder_result.reason}\n"
-            f"Screenshot: {screenshot_note}\n"
-            f"Timestamp: {datetime.now().isoformat(timespec='seconds')}\n"
-        )
-        try:
-            report_path.parent.mkdir(parents=True, exist_ok=True)
-            report_path.write_text(report, encoding="utf-8")
-            logging.error("[BB RETURN] Saved failure report to %s", report_path)
-        except OSError:
-            logging.exception("[BB RETURN] Could not save failed return report.")
-
-    builder_base_visit_enabled = account_modules.get(
-        "builder_base_visit", True
-    )
-    builder_base_attacks_enabled = account_modules.get(
-        "builder_base_attacks", True
-    )
-    home_base_spam_enabled = account_modules.get(
-        "home_base_spam_attacks", False
-    )
-    builder_base_spam_enabled = account_modules.get(
-        "builder_base_spam_attacks", False
-    )
+    cycle_settings = CycleSettings.from_account(account_state, account_modules)
     logging.info(
         "[SETTINGS] Home Base spam: %s",
-        "ENABLED" if home_base_spam_enabled else "DISABLED",
+        "ENABLED" if cycle_settings.home_base_spam else "DISABLED",
     )
     logging.info(
         "[SETTINGS] Builder Base spam: %s",
-        "ENABLED" if builder_base_spam_enabled else "DISABLED",
+        "ENABLED" if cycle_settings.builder_base_spam else "DISABLED",
     )
-    clan_capital_collection_enabled = account_modules.get(
-        "clan_capital_collection", True
-    )
-    force_star_bonus_when_full = account_modules.get(
-        "force_star_bonus_when_full", True
-    )
-
-    cycle_rest = (
-        account_state.get("settings", {}).get("cycle_rest", {})
-        if isinstance(account_state, dict)
-        and isinstance(account_state.get("settings"), dict)
-        else {}
-    )
-    rest_min_minutes = cycle_rest.get("min_minutes", 1)
-    rest_max_minutes = cycle_rest.get("max_minutes", 2)
-    attack_ranges = account_state.get("settings", {}).get("attack_ranges", {})
-
-    def choose_attack_target(base):
-        limits = attack_ranges.get(base, DEFAULT_ATTACK_RANGES[base])
-        minimum, maximum = limits["min_attacks"], limits["max_attacks"]
-        return minimum if minimum == maximum else random.randint(minimum, maximum)
 
     builder_callbacks = None
-    if builder_base_visit_enabled:
+    if cycle_settings.builder_base_visit:
         if account_state is None or state_store is None:
             raise RuntimeError(
                 "Builder Base integration requires the loaded account state "
@@ -1437,794 +1280,160 @@ def _run_application(
         wait_if_paused()
         return builder_callbacks.attack_step(attack_number, progress_callback=progress_callback)
 
-    def save_resource_check_diagnostic(
-        frame, hud, completion, *, checkpoint, attempt, recovery_action,
-    ):
-        """Save the exact resource-check frame and an account-tagged report."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        account_id = (
-            application_state.get("last_active_account")
-            if isinstance(application_state, dict)
-            else None
-        ) or (account_state.get("account_id") if isinstance(account_state, dict) else None)
-        account_label = "".join(
-            char for char in str(account_id or "unknown_account")
-            if char.isalnum() or char in "_-"
-        ) or "unknown_account"
-        worker_label = f"worker_{WORKER_NUMBER or 'unknown'}"
-        folder = SCREENSHOTS / "resource_check_failures"
-        base = folder / f"{checkpoint}_{account_label}_{timestamp}"
-        image_path = base.with_suffix(".png")
-        text_path = base.with_suffix(".txt")
-        reason = (
-            "Home Village resource fullness could not be verified: "
-            + completion.reason
+    # These wrappers read main's workflow names when the cycle calls them.
+    def run_home_village_cycle(**progress):
+        return run_farming_cycle(
+            resource_step=resource_step,
+            attack_step=attack_step,
+            battle_step=farming_battle_step,
+            star_bonus_step=star_bonus_step,
+            post_battle_rewards_step=post_battle_rewards_step,
+            sleep=time.sleep,
+            randint=random.randint,
+            logger=logging,
+            cancel_check=shutdown_event.is_set,
+            progress_callback=operation_progress_callback,
+            screen_recovery_step=recover_runtime_screen,
+            **progress,
         )
 
-        screenshot_saved = False
-        try:
-            saved_path = screenshot_debug_saver.save(
-                frame, image_path, reason=reason,
-            )
-            screenshot_saved = True
-            image_path = Path(saved_path)
-        except Exception:
-            logging.exception(
-                "[CYCLE RESOURCE CHECK] Could not save diagnostic screenshot."
-            )
+    def run_builder_base_visit():
+        return run_builder_base_workflow(
+            account_state=account_state,
+            save_account_state=state_store.save_account_state,
+            navigate_to_builder_base=builder_callbacks.navigate_to_builder_base,
+            attack_step=builder_attack_step,
+            return_home_step=builder_callbacks.return_home_step,
+            resource_gate_step=builder_callbacks.resource_gate_step,
+            cancel_check=shutdown_event.is_set,
+            logger=logging,
+            attacks_enabled=cycle_settings.builder_base_attacks,
+        )
 
-        lines = [
-            "BoBot Home Village resource check failure",
-            f"Timestamp: {datetime.now().isoformat(timespec='seconds')}",
-            f"Worker: {worker_label}",
-            f"Account: {account_label}",
-            f"Checkpoint: {checkpoint}",
-            f"Check attempt: {attempt}/2",
-            f"Recovery action: {recovery_action}",
-            f"Reason: {completion.reason}",
-            f"All resources full: {completion.all_full}",
-            f"Reliable decision: {completion.reliable}",
-            "Resource readings:",
-        ]
-        for name, reading in getattr(hud, "resources", {}).items():
-            bar = getattr(reading, "bar", None)
-            lines.append(
-                f"  {name}: status={getattr(bar, 'status', None)} "
-                f"fill_ratio={getattr(bar, 'fill_ratio', None)} "
-                f"confidence={getattr(bar, 'confidence', None)} "
-                f"reason={getattr(bar, 'reason', '')}"
-            )
-        lines.extend((
-            f"Screenshot saved: {screenshot_saved}",
-            f"Screenshot path: {image_path}",
-        ))
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            text_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            logging.warning(
-                "[CYCLE RESOURCE CHECK] Saved failure report: %s", text_path,
-            )
-        except Exception:
-            logging.exception(
-                "[CYCLE RESOURCE CHECK] Could not save diagnostic report."
-            )
-        return image_path, text_path
+    def collect_clan_capital():
+        return collect_clan_capital_gold(
+            project_dir=PROJECT,
+            capture_frame_fn=managed_capture_screenshot_frame,
+            tap=lambda x, y: adb("shell", "input", "tap", str(x), str(y)),
+            swipe_up=lambda: adb(
+                "shell", "input", "swipe",
+                "800", "650", "800", "350", "500", timeout=5,
+            ),
+            zoom_out=send_centered_pinch_zoom_out,
+            cancel_check=shutdown_event.is_set,
+            sleep=time.sleep,
+            logger=logging,
+        )
 
-    def read_home_village_storage_state(checkpoint: str):
-        """Read storage state; recover once if the fullness decision is unclear."""
-        for attempt in range(1, 3):
-            if shutdown_event.is_set():
-                raise WorkflowCancelled(
-                    "Cycle stopped before Home Village resource check."
-                )
-            frame = managed_capture_screenshot_frame(checkpoint)
-            hud = read_and_report_player_resources(frame)
-            completion = evaluate_storage_completion(hud)
-            summary = {
-                name: {
-                    "status": getattr(reading.bar, "status", None),
-                    "fill_ratio": getattr(reading.bar, "fill_ratio", None),
-                    "confidence": getattr(reading.bar, "confidence", None),
-                    "reason": getattr(reading.bar, "reason", ""),
-                }
-                for name, reading in getattr(hud, "resources", {}).items()
-            }
-            logging.info(
-                "[CYCLE RESOURCE CHECK] checkpoint=%s attempt=%d/2 "
-                "Home Village status=%s all_full=%s reliable=%s reason=%s",
-                checkpoint,
-                attempt,
-                summary,
-                completion.all_full,
-                completion.reliable,
-                completion.reason,
-            )
-            if completion.reliable:
-                return completion
+    def run_crafting(when):
+        def capture():
+            return managed_capture_screenshot_frame("crafting", timeout_seconds=5)
 
-            recovery_action = (
-                "Restart Clash of Clans and retry the resource check"
-                if attempt == 1
-                else "Recovery already attempted; stop safely"
-            )
-            save_resource_check_diagnostic(
+        if event_settings["crafting_event"]:
+            logging.info("[CRAFTING] %s: checking the orders.", when)
+            handle_late_reward()
+        return run_crafting_check(
+            enabled=event_settings["crafting_event"],
+            capture=capture,
+            tap=lambda x, y: adb("shell", "input", "tap", str(x), str(y), timeout=5),
+            zoom_out=send_centered_pinch_zoom_out,
+            # Used once, only when the anvil is not visible.
+            nudge_down=lambda: adb(
+                "shell", "input", "swipe",
+                "800", "350", "800", "650", "500", timeout=5,
+            ),
+            home_visible=lambda: (
+                detect_home_village_combined(capture()).state
+                == HOME_VILLAGE_VERIFICATION
+            ),
+            project_dir=PROJECT,
+            log=logging.info,
+            cancel_check=shutdown_event.is_set,
+            sleep=time.sleep,
+            save_problem_screen=lambda frame, reason: screenshot_debug_saver.save(
                 frame,
-                hud,
-                completion,
-                checkpoint=checkpoint,
-                attempt=attempt,
-                recovery_action=recovery_action,
-            )
-            if attempt == 2:
-                raise RuntimeError(
-                    "Home Village resource fullness remains uncertain after "
-                    "one recovery attempt: " + completion.reason
-                )
-
-            logging.warning(
-                "[CYCLE RESOURCE CHECK] Readings are uncertain; restarting "
-                "Clash of Clans and retrying once."
-            )
-
-            def startup_after_resource_recovery():
-                startup_result = run_startup_once(skip_force_stop=True)
-                if getattr(startup_result, "state", None) != HOME_VILLAGE_VERIFICATION:
-                    raise RuntimeError(
-                        "Clash of Clans reopened without a verified Home Village."
-                    )
-                expected_account = (
-                    application_state.get("last_active_account")
-                    if isinstance(application_state, dict)
-                    else None
-                ) or (account_state.get("account_id") if isinstance(account_state, dict) else None)
-                if (
-                    switcher is not None
-                    and expected_account in switcher.account_names
-                    and switcher.verify_account((expected_account,)) != expected_account
-                ):
-                    raise RuntimeError(
-                        f"Active account could not be verified after resource-check "
-                        f"recovery ({expected_account})."
-                    )
-                return startup_result
-
-            recovery_result = run_game_recovery(
-                startup=startup_after_resource_recovery,
-                prepare=prepare_recovery_attempt,
-                cancel_check=shutdown_event.is_set,
-                max_attempts=1,
-                delay_min_seconds=0,
-                delay_max_seconds=0,
-                logger=logging,
-            )
-            if recovery_result.cancelled:
-                raise WorkflowCancelled(
-                    recovery_result.reason or "Resource-check recovery cancelled."
-                )
-            if not recovery_result.success:
-                raise RuntimeError(
-                    recovery_result.reason or "Resource-check recovery failed."
-                )
-            home_village_callbacks.mark_startup_camera_prepared()
-            logging.info(
-                "[CYCLE RESOURCE CHECK] Recovery verified Home Village; "
-                "re-reading resources before farming."
-            )
-        raise RuntimeError("Home Village resource check exited unexpectedly.")
-
-    def interruptible_cycle_rest(duration_seconds: int) -> None:
-        remaining = float(duration_seconds)
-        while remaining > 0:
-            if shutdown_event.is_set():
-                raise WorkflowCancelled(
-                    "Cycle rest interrupted by console shutdown."
-                )
-            interval = min(1.0, remaining)
-            time.sleep(interval)
-            remaining -= interval
-        if shutdown_event.is_set():
-            raise WorkflowCancelled(
-                "Cycle rest interrupted by console shutdown."
-            )
-
-    cycle_number = 0
-    home_village_status_start_checked = False
-    while True:
-        try:
-            wait_if_paused()
-        except WorkflowCancelled:
-            return _complete_shutdown(
-                shutdown_event, lifecycle, requested_stop_reason
-            )
-        if shutdown_event.is_set():
-            return _complete_shutdown(shutdown_event, lifecycle, requested_stop_reason)
-
-        cycle_progress = account_state.setdefault(
-            "cycle_progress",
-            {
-                "status": "idle",
-                "stage": "idle",
-                "home_attacks_used": 0,
-                "home_attack_target": DEFAULT_CYCLE_ATTACKS,
-                "home_attack_in_progress": False,
-            },
-        )
-        resuming_cycle = cycle_progress.get("status") in {
-            "running", "interrupted"
-        }
-        if not resuming_cycle:
-            cycle_progress.update(
-                {
-                    "status": "running",
-                    "stage": "home_village",
-                    "home_attacks_used": 0,
-                    "home_attack_target": (
-                        MAX_CYCLE_ATTACKS
-                        if home_base_spam_enabled
-                        else choose_attack_target("home_village")
-                    ),
-                    "home_attack_in_progress": False,
-                }
-            )
-            builder_state = account_state.get("builder_base")
-            if isinstance(builder_state, dict) and builder_state.get("status") not in {
-                "running", "interrupted", "indeterminate",
-            }:
-                builder_state.update(
-                    status="idle",
-                    attack_target=(
-                        MAX_CYCLE_ATTACKS
-                        if builder_base_spam_enabled
-                        else choose_attack_target("builder_base")
-                    ),
-                    attacks_completed=0,
-                    attacks_used=0,
-                    current_attack=0,
-                    last_known_stage=None,
-                    indeterminate=False,
-                    started_at=None,
-                    ended_at=None,
-                )
-            if state_store is not None:
-                state_store.save_account_state(account_state)
-        else:
-            logging.warning(
-                "[CYCLE RESUME] Continuing saved cycle at stage=%s, "
-                "Home attacks used=%d/%d.",
-                cycle_progress.get("stage"),
-                cycle_progress.get("home_attacks_used", 0),
-                cycle_progress["home_attack_target"],
-            )
-
-        home_attack_target = cycle_progress["home_attack_target"]
-        cycle_number += 1
-        logging.info(
-            "[OVERALL CYCLE] Starting cycle %d. Home target=%d, Builder Base target=%s.",
-            cycle_number,
-            home_attack_target,
-            account_state.get("builder_base", {}).get("attack_target")
-            if builder_base_visit_enabled else "visit disabled",
-        )
-
-        if (
-            cycle_progress.get("stage") != "builder_base"
-            and dashboard_status is not None
-            and not home_village_status_start_checked
-        ):
-            try:
-                refresh_dashboard_village_status("pre_farming")
-                if shutdown_event.is_set():
-                    raise WorkflowCancelled(
-                        "Stopped after pre-farming village status check."
-                    )
-                # The status panels can shift the map. Force the next resource
-                # collection to run its two-gesture Home Village zoom-out.
-                home_village_callbacks.mark_startup_camera_unprepared()
-            except WorkflowCancelled:
-                if operation_progress_callback is not None:
-                    operation_progress_callback("shutdown_completed")
-                return _complete_shutdown(
-                    shutdown_event, lifecycle, requested_stop_reason
-                )
-            home_village_status_start_checked = True
-
-        if cycle_progress.get("stage") == "builder_base":
-            home_storage = None
-            home_attacks_used = cycle_progress.get("home_attacks_used", 0)
-            farming_result = FarmingCycleResult(
-                completed=True,
-                safety_stopped=False,
-                stop_reason="Resuming after the Home Village phase completed.",
-                attacks_completed=home_attacks_used,
-                batches_completed=0,
-                batch_target=home_attack_target,
-                storage_full=False,
-            )
-        else:
-            try:
-                home_storage = read_home_village_storage_state(
-                    "cycle_resource_precheck"
-                )
-            except WorkflowCancelled:
-                if operation_progress_callback is not None:
-                    operation_progress_callback("shutdown_completed")
-                return _complete_shutdown(
-                    shutdown_event, lifecycle, requested_stop_reason
-                )
-            except Exception:
-                logging.exception(
-                    "[CYCLE RESOURCE CHECK] Home Village precheck failed; "
-                    "stopping safely before attacks."
-                )
-                return 1
-
-        if cycle_progress.get("stage") == "builder_base":
-            pass
-        elif (
-            home_storage.all_full
-            and cycle_progress.get("home_attacks_used", 0) == 0
-            and not force_star_bonus_when_full
-        ):
-            farming_result = FarmingCycleResult(
-                completed=True,
-                safety_stopped=False,
-                stop_reason=(
-                    "Home Village storages confirmed full; skipping this "
-                    "cycle's Home Village attacks."
+                SCREENSHOTS / "debug" / (
+                    f"crafting_{reason.replace(' ', '_')}_"
+                    f"{datetime.now():%Y%m%d_%H%M%S}.png"
                 ),
-                attacks_completed=0,
-                batches_completed=0,
-                batch_target=home_attack_target,
-                storage_full=True,
-            )
-            logging.info(
-                "[FARMING] Home Village resources are full; skipping "
-                "Star Bonus and Home Village attacks this cycle."
-            )
-        else:
-            try:
-                farming_result = run_farming_cycle(
-                    resource_step=resource_step,
-                    attack_step=attack_step,
-                    battle_step=farming_battle_step,
-                    star_bonus_step=star_bonus_step,
-                    post_battle_rewards_step=post_battle_rewards_step,
-                    sleep=time.sleep,
-                    randint=random.randint,
-                    logger=logging,
-                    cancel_check=shutdown_event.is_set,
-                    progress_callback=operation_progress_callback,
-                    home_attack_target=home_attack_target,
-                    initial_attacks_completed=cycle_progress.get(
-                        "home_attacks_used", 0
-                    ),
-                    # Spam mode ends as soon as a reliable full-storage
-                    # reading appears, even if that interrupts a batch.
-                    resume_incomplete=(
-                        resuming_cycle
-                        and not home_base_spam_enabled
-                        and not (
-                            force_star_bonus_when_full
-                            and home_storage is not None
-                            and home_storage.all_full
-                        )
-                    ),
-                    screen_recovery_step=recover_runtime_screen,
-                )
-            except ScreenRecoveryRequired as exc:
-                raise RuntimeError(
-                    "Screen recovery escaped the farming-cycle recovery boundary."
-                ) from exc
-            except WorkflowCancelled as exc:
-                if (
-                    exc.executed_taps is not None
-                    and operation_progress_callback is not None
-                ):
-                    operation_progress_callback(
-                        "deployment_cancelled",
-                        exc.executed_taps,
-                        indeterminate=exc.indeterminate,
-                    )
-                if operation_progress_callback is not None:
-                    operation_progress_callback("shutdown_completed")
-                reason = (
-                    requested_stop_reason
-                    if shutdown_event.is_set()
-                    else str(exc)
-                )
-                return _complete_shutdown(
-                    shutdown_event, lifecycle, reason
-                )
-
-        logging.info(
-            "[FARMING RESULT] completed=%s safety_stopped=%s "
-            "attacks=%d batches=%d storage_full=%s reason=%s",
-            farming_result.completed,
-            farming_result.safety_stopped,
-            farming_result.attacks_completed,
-            farming_result.batches_completed,
-            farming_result.storage_full,
-            farming_result.stop_reason,
+                reason=f"Crafting: {reason}",
+            ),
         )
 
-        if not should_run_builder_base(farming_result):
-            logging.error(
-                "[OVERALL CYCLE] Home Village cycle did not finish safely; "
-                "skipping Builder Base and stopping."
-            )
-            return 1
-
-        if (
-            home_base_spam_enabled
-            and cycle_progress.get("stage") == "home_village"
-            and not farming_result.storage_full
-        ):
-            # Run another bounded, checkpointed batch on this same base.
-            # The resource check after each attack decides when to advance.
-            cycle_progress.update(
-                {
-                    "status": "running",
-                    "stage": "home_village",
-                    "home_attacks_used": 0,
-                    "home_attack_target": MAX_CYCLE_ATTACKS,
-                    "home_attack_in_progress": False,
-                }
-            )
-            if state_store is not None:
-                state_store.save_account_state(account_state)
-            logging.info(
-                "[HOME BASE SPAM] Resources are not all full; starting "
-                "another checkpointed batch on %s.",
-                account_state.get("account_id"),
-            )
-            continue
-
-        if (
-            cycle_progress.get("stage") == "home_village"
-            and dashboard_status is not None
-        ):
-            try:
-                refresh_dashboard_village_status("post_farming")
-            except WorkflowCancelled:
-                if operation_progress_callback is not None:
-                    operation_progress_callback("shutdown_completed")
-                return _complete_shutdown(
-                    shutdown_event, lifecycle, requested_stop_reason
-                )
-            home_village_status_start_checked = False
-
-        if cycle_progress.get("stage") == "home_village":
-            cycle_progress["stage"] = "builder_base"
-            cycle_progress["home_attack_in_progress"] = False
-            if state_store is not None:
-                state_store.save_account_state(account_state)
-
-        builder_return_recovered = False
-        if builder_base_visit_enabled:
-            if shutdown_event.is_set():
-                return _complete_shutdown(
-                    shutdown_event, lifecycle, requested_stop_reason
-                )
-            try:
-                require_gameplay_allowed("Builder Base visit")
-            except WorkflowCancelled:
-                if operation_progress_callback is not None:
-                    operation_progress_callback("shutdown_completed")
-                return _complete_shutdown(shutdown_event, lifecycle, requested_stop_reason)
-            cycle_progress["stage"] = "builder_base"
-            if state_store is not None:
-                state_store.save_account_state(account_state)
-            while True:
-                try:
-                    builder_result = run_builder_base_workflow(
-                        account_state=account_state,
-                        save_account_state=state_store.save_account_state,
-                        navigate_to_builder_base=(
-                            builder_callbacks.navigate_to_builder_base
-                        ),
-                        attack_step=builder_attack_step,
-                        return_home_step=builder_callbacks.return_home_step,
-                        resource_gate_step=builder_callbacks.resource_gate_step,
-                        cancel_check=shutdown_event.is_set,
-                        logger=logging,
-                        attacks_enabled=builder_base_attacks_enabled,
-                    )
-                except ScreenRecoveryRequired as exc:
-                    recover_runtime_screen(exc)
-                    continue
-                except WorkflowCancelled:
-                    if operation_progress_callback is not None:
-                        operation_progress_callback("shutdown_completed")
-                    return _complete_shutdown(
-                        shutdown_event,
-                        lifecycle,
-                        requested_stop_reason,
-                    )
-
-                # Some Builder Base helpers convert a failed screen capture
-                # into an indeterminate result. Honor a confirmed connection
-                # loss latch before interpreting that result or issuing more
-                # gameplay actions.
-                if screen_monitor.recovery_latched:
-                    recover_runtime_screen(
-                        ScreenRecoveryRequired(
-                            "Connection Lost dialog was detected during "
-                            "the Builder Base workflow."
-                        )
-                    )
-                    continue
-                break
-
-            logging.info(
-                "[BUILDER BASE RESULT] completed=%s safety_stopped=%s "
-                "verified=%d used=%d/%d status=%s reason=%s",
-                builder_result.completed,
-                builder_result.safety_stopped,
-                builder_result.attacks_completed,
-                getattr(
-                    builder_result,
-                    "attacks_used",
-                    builder_result.attacks_completed,
-                ),
-                builder_result.attack_target,
-                builder_result.status,
-                builder_result.reason,
-            )
-            if shutdown_event.is_set():
-                if operation_progress_callback is not None:
-                    operation_progress_callback("shutdown_completed")
-                return _complete_shutdown(shutdown_event, lifecycle, requested_stop_reason)
-            if (
-                builder_result.status == "interrupted"
-                and builder_result.attacks_used >= builder_result.attack_target
-                and builder_result.reason
-                == "Builder Base visit finished, but Home Village was not verified."
-            ):
-                save_builder_return_error_artifacts(builder_result)
-                logging.warning(
-                    "[BB RETURN] All configured Builder Base attack slots were consumed "
-                    "(%d/%d; %d results verified). Relaunching CoC to restore Home Village, "
-                    "then continuing this cycle without replaying used attacks.",
-                    builder_result.attacks_used,
-                    builder_result.attack_target,
-                    builder_result.attacks_completed,
-                )
-                recover_runtime_screen(
-                    ScreenRecoveryRequired(
-                        "Builder Base boat/return verification failed after all "
-                        "configured attacks were verified."
-                    )
-                )
-                builder_state = account_state["builder_base"]
-                builder_state.update(
-                    {
-                        "status": "completed",
-                        "last_known_stage": "return_home_recovered",
-                        "indeterminate": False,
-                        "ended_at": datetime.now().isoformat(timespec="seconds"),
-                    }
-                )
-                if state_store is not None:
-                    state_store.save_account_state(account_state)
-                builder_return_recovered = True
-                logging.warning(
-                    "[BB RETURN] Home Village verified after relaunch. "
-                    "Continuing with post-cycle checks; completed attacks will not repeat."
-                )
-            if (
-                builder_base_spam_enabled
-                and builder_base_attacks_enabled
-                and builder_result.completed
-                and not builder_result.safety_stopped
-                and not builder_result.resources_full
-            ):
-                # The finite batch has ended safely. Reset only the Builder
-                # Base visit progress and repeat it without re-running the
-                # configured Home Base cycle.
-                builder_state = account_state["builder_base"]
-                builder_state.update(
-                    {
-                        "attack_target": MAX_CYCLE_ATTACKS,
-                        "attacks_completed": 0,
-                        "attacks_used": 0,
-                        "current_attack": 0,
-                        "status": "idle",
-                        "last_known_stage": None,
-                        "indeterminate": False,
-                        "started_at": None,
-                        "ended_at": None,
-                    }
-                )
-                cycle_progress["status"] = "running"
-                cycle_progress["stage"] = "builder_base"
-                cycle_progress["home_attack_in_progress"] = False
-                if state_store is not None:
-                    state_store.save_account_state(account_state)
-                logging.info(
-                    "[BUILDER BASE SPAM] Storages are not both full; "
-                    "starting another checkpointed batch on %s.",
-                    account_state.get("account_id"),
-                )
-                continue
-            if (
-                (not builder_result.completed or builder_result.safety_stopped)
-                and not builder_return_recovered
-            ):
-                return 1
-        else:
-            logging.info(
-                "[BUILDER BASE] Visit module is disabled for account %s; "
-                "skipping this cycle.",
-                account_state.get("account_id")
-                if isinstance(account_state, dict) else None,
-            )
-
-        try:
-            # Refresh Home Village status after the optional Builder Base
-            # visit/return and before the cycle rest.
-            read_home_village_storage_state("cycle_resource_post_return")
-        except WorkflowCancelled:
-            if operation_progress_callback is not None:
-                operation_progress_callback("shutdown_completed")
-            return _complete_shutdown(
-                shutdown_event, lifecycle, requested_stop_reason
-            )
-        except Exception:
-            logging.exception(
-                "[CYCLE RESOURCE CHECK] Post-cycle Home Village check "
-                "failed; stopping safely before resting."
-            )
-            return 1
-
-        # Clan Capital claims are a separate post-cycle step: they run whether
-        # Builder Base was visited or skipped, and before account rotation/rest.
-        if clan_capital_collection_enabled:
-            for capital_attempt in range(1, 3):
-                try:
-                    capital_result = collect_clan_capital_gold(
-                        project_dir=PROJECT,
-                        capture_frame_fn=managed_capture_screenshot_frame,
-                        tap=lambda x, y: adb(
-                            "shell", "input", "tap", str(x), str(y)
-                        ),
-                        swipe_up=lambda: adb(
-                            "shell", "input", "swipe",
-                            "800", "650", "800", "350", "500", timeout=5,
-                        ),
-                        zoom_out=send_centered_pinch_zoom_out,
-                        cancel_check=shutdown_event.is_set,
-                        sleep=time.sleep,
-                        logger=logging,
-                    )
-                    logging.info(
-                        "[CLAN CAPITAL RESULT] status=%s found=%d confirmed=%d "
-                        "unconfirmed=%d reason=%s",
-                        capital_result.status,
-                        capital_result.collect_buttons_found,
-                        capital_result.collect_taps_confirmed,
-                        capital_result.collect_taps_unconfirmed,
-                        capital_result.reason,
-                    )
-                    break
-                except WorkflowCancelled:
-                    if operation_progress_callback is not None:
-                        operation_progress_callback("shutdown_completed")
-                    return _complete_shutdown(
-                        shutdown_event, lifecycle, requested_stop_reason
-                    )
-                except ScreenRecoveryRequired as exc:
-                    if capital_attempt == 1:
-                        logging.warning(
-                            "[CLAN CAPITAL] Recovering before retry: %s", exc
-                        )
-                        recover_runtime_screen(exc)
-                        continue
-                    logging.exception(
-                        "[CLAN CAPITAL] Could not complete safely after recovery; "
-                        "stopping before account switch or rest."
-                    )
-                    return 1
-                except Exception:
-                    logging.exception(
-                        "[CLAN CAPITAL] Unexpected collection failure; stopping "
-                        "before account switch or rest."
-                    )
-                    return 1
-        else:
-            logging.info(
-                "[CLAN CAPITAL] Collection disabled for account %s; skipping.",
-                account_state.get("account_id"),
-            )
-
-        if (
-            farming_result.completed
-            and not farming_result.safety_stopped
-            and operation_progress_callback is not None
-        ):
-            operation_progress_callback("operation_completed")
-
-        # If Builder Base is disabled, operation_completed still closes the
-        # cycle. Ensure cycle state is durable before resting/relaunching.
-        if cycle_progress.get("stage") != "complete":
-            cycle_progress["status"] = "completed"
-            cycle_progress["stage"] = "complete"
-            cycle_progress["home_attack_in_progress"] = False
-            if state_store is not None:
-                state_store.save_account_state(account_state)
-
-        if shutdown_event.is_set():
-            return _complete_shutdown(
-                shutdown_event, lifecycle, requested_stop_reason
-            )
-
-        if switching_enabled and not shutdown_event.is_set():
-            target = next_account(active_account, switch_accounts)
-            if target is not None:
-                logging.info(
-                    "[OVERALL CYCLE] Cycle %d finished. Switching to %s.",
-                    cycle_number, target,
-                )
-                try:
-                    wait_if_paused()
-                    switch_with_recovery(target, identities)
-                except WorkflowCancelled:
-                    if shutdown_event.is_set():
-                        return _complete_shutdown(shutdown_event, lifecycle, requested_stop_reason)
-                    raise
-                commit_switch(target)
-                return _ACCOUNT_SWITCHED
-
-        rest_minutes = random.randint(rest_min_minutes, rest_max_minutes)
-        rest_seconds = rest_minutes * 60
-        logging.info(
-            "[OVERALL CYCLE] Cycle %d finished. Force-stopping Clash of "
-            "Clans, then resting for %d minute(s) before the next check.",
-            cycle_number,
-            rest_minutes,
+    def save_resource_report(**details):
+        return save_resource_check_report(
+            account_id=(
+                application_state.get("last_active_account")
+                if isinstance(application_state, dict)
+                else None
+            ) or account_state.get("account_id"),
+            worker_number=WORKER_NUMBER,
+            screenshots_dir=SCREENSHOTS,
+            save_frame=screenshot_debug_saver.save,
+            **details,
         )
-        try:
-            wait_if_paused()
-            stop_game_process(
-                package=PACKAGE,
-                adb=adb,
-                WaitPolicy=WaitPolicy,
-                wait_until=wait_until,
-                logger=logging,
-                cancel_check=shutdown_event.is_set,
-            )
-            interruptible_cycle_rest(rest_seconds)
-            wait_if_paused()
-            startup_result = run_startup_once(skip_force_stop=True)
-        except WorkflowCancelled as exc:
-            if operation_progress_callback is not None:
-                operation_progress_callback("shutdown_completed")
-            reason = (
-                requested_stop_reason
-                if shutdown_event.is_set()
-                else str(exc)
-            )
-            return _complete_shutdown(
-                shutdown_event, lifecycle, reason
-            )
-        except Exception:
-            logging.exception(
-                "[OVERALL CYCLE] Restart after rest failed; "
-                "stopping safely."
-            )
-            return 1
 
-        if getattr(startup_result, "state", None) != HOME_VILLAGE_VERIFICATION:
-            logging.error(
-                "[OVERALL CYCLE] Restart did not verify Home Village; "
-                "stopping before another cycle. state=%s",
-                getattr(startup_result, "state", None),
-            )
-            return 1
-        home_village_callbacks.mark_startup_camera_prepared()
-        logging.info(
-            "[OVERALL CYCLE] Restart complete; Home Village verified. "
-            "Rechecking enabled base resources."
+    def save_builder_report(builder_result):
+        return save_builder_return_report(
+            builder_result,
+            account_id=account_state.get("account_id"),
+            worker_number=WORKER_NUMBER,
+            screenshots_dir=SCREENSHOTS,
+            capture_frame=capture_screenshot_frame,
         )
+
+    cycle_outcome = SessionCycle(
+        actions=CycleActions(
+            run_farming_cycle=run_home_village_cycle,
+            run_builder_base=run_builder_base_visit,
+            collect_clan_capital=collect_clan_capital,
+            run_crafting=run_crafting,
+            capture_frame=managed_capture_screenshot_frame,
+            read_resources=read_and_report_player_resources,
+            save_resource_report=save_resource_report,
+            save_builder_return_report=save_builder_report,
+            mark_camera_prepared=home_village_callbacks.mark_startup_camera_prepared,
+            mark_camera_unprepared=(
+                home_village_callbacks.mark_startup_camera_unprepared
+            ),
+            recover_screen=recover_runtime_screen,
+            recover_resource_check=session_recovery.recover_resource_check,
+            recovery_latched=lambda: screen_monitor.recovery_latched,
+            require_gameplay_allowed=require_gameplay_allowed,
+            wait_if_paused=wait_if_paused,
+            next_account=lambda: (
+                next_account(active_account, switch_accounts)
+                if switching_enabled else None
+            ),
+            switch_account=lambda target: account_session.switch_with_recovery(
+                target, switch_startup.identities,
+            ),
+            commit_switch=lambda target: account_session.commit_switch(target),
+            stop_game=prepare_recovery_attempt,
+            restart_game=lambda: run_startup_once(skip_force_stop=True),
+            randint=lambda low, high: random.randint(low, high),
+            sleep=lambda seconds: time.sleep(seconds),
+            refresh_village_status=(
+                refresh_dashboard_village_status
+                if dashboard_status is not None else None
+            ),
+        ),
+        settings=cycle_settings,
+        account_state=account_state,
+        save_account_state=(
+            state_store.save_account_state if state_store is not None else None
+        ),
+        shutdown_event=shutdown_event,
+        requested_stop_reason=requested_stop_reason,
+        home_village_state=HOME_VILLAGE_VERIFICATION,
+        progress_callback=operation_progress_callback,
+    ).run()
+
+    if cycle_outcome.end is CycleEnd.SHUTDOWN:
+        return _complete_shutdown(shutdown_event, lifecycle, cycle_outcome.reason)
+    if cycle_outcome.end is CycleEnd.SWITCHED:
+        return _ACCOUNT_SWITCHED
+    return 1
 
 
 def main(*, shutdown_event=None, lifecycle=None, state_store=None, pause_event=None, startup_account=None,
@@ -2266,6 +1475,9 @@ def _run_account_session(
     store, shutdown_event, lifecycle, keep_loaded_game, pause_event, startup_account, dashboard_status,
 ):
     # Loading and validation happen before any device interaction.
+    # Finish or roll back a Load Profiles replacement that stopped partway
+    # before this worker reads its profiles.
+    recover_interrupted_profile_replacement(store)
     application_state = store.load_application_state()
     account_switch_settings(application_state)
     account_id = application_state["last_active_account"]

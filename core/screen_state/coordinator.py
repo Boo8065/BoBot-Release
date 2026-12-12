@@ -51,7 +51,9 @@ class PostReturnScreenCoordinator:
 
 
         if star_bonus_detector is None:
-            from vision.star_bonus_detection import detect_star_bonus_screen
+            from vision.home_village.star_bonus_detection import (
+                detect_star_bonus_screen,
+            )
             star_bonus_detector = detect_star_bonus_screen
 
         self.project_dir = Path(project_dir)

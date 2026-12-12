@@ -1,6 +1,7 @@
 """BoBot Dashboard tab ? presentation only."""
 
 from pathlib import Path
+from contextlib import nullcontext
 
 from PySide6.QtCore import Qt, QSize, QSignalBlocker
 from PySide6.QtGui import QFont, QIcon, QPixmap
@@ -17,9 +18,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.account_rotation import ACCOUNT_IDS
-from core.state_models import new_account_state
-from core.state_store import StateStoreError
+from core.state.account_rotation import ACCOUNT_IDS
+from core.state.state_models import new_account_state
+from core.state.state_store import StateStoreError
 from version import BUILD_ID, VERSION
 from gui.widgets.activity_log import ActivityLog
 from gui.widgets.resource_card import ResourceCard
@@ -64,10 +65,11 @@ class DashboardTab(QWidget):
 
     def __init__(self, worker_number: int = 1, parent=None, *, state_store=None,
                  discover_emulators=None, managed_emulator=False, log_path=None,
-                 set_emulator_visibility=None):
+                 set_emulator_visibility=None, write_guard=nullcontext):
         super().__init__(parent)
         self.worker_number = worker_number
         self._state_store = state_store
+        self._write_guard = write_guard
         self._discover_emulators = discover_emulators
         self._selected_emulator = None
 
@@ -334,8 +336,8 @@ class DashboardTab(QWidget):
         except StateStoreError as exc:
             self.start_account_combo.setToolTip(str(exc))
             return
-        # Keep each worker's saved startup selection independent. If it has
-        # not been chosen yet, start from the last verified account.
+        # An account picked here is kept until a run verifies an account. After
+        # that, start from the account this worker last verified.
         shared = state.get("shared_settings", {})
         worker_choices = shared.get("worker_start_accounts", {})
         selected = (
@@ -360,15 +362,16 @@ class DashboardTab(QWidget):
         if account not in ACCOUNT_IDS:
             return
         try:
-            state = self._state_store.load_application_state()
-            if state["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
-                raise StateStoreError("Stop the bot before changing its startup account.")
-            choices = state["shared_settings"].setdefault("worker_start_accounts", {})
-            if not isinstance(choices, dict):
-                raise StateStoreError("Saved startup accounts could not be read.")
-            choices[str(self.worker_number)] = account
-            self._state_store.save_application_state(state)
-        except (OSError, StateStoreError) as exc:
+            with self._write_guard():
+                state = self._state_store.load_application_state()
+                if state["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
+                    raise StateStoreError("Stop the bot before changing its startup account.")
+                choices = state["shared_settings"].setdefault("worker_start_accounts", {})
+                if not isinstance(choices, dict):
+                    raise StateStoreError("Saved startup accounts could not be read.")
+                choices[str(self.worker_number)] = account
+                self._state_store.save_application_state(state)
+        except (OSError, RuntimeError, StateStoreError) as exc:
             self.refresh_start_accounts()
             self.start_account_combo.setToolTip(str(exc))
 
@@ -406,13 +409,17 @@ class DashboardTab(QWidget):
             return
 
         try:
-            account_state = self._state_store.load_account_state(account_id)
-            defaults = new_account_state(account_id)
-            account_state["cycle_progress"] = defaults["cycle_progress"]
-            account_state["builder_base"] = defaults["builder_base"]
-            account_state["last_operation"] = defaults["last_operation"]
-            self._state_store.save_account_state(account_state)
-        except (OSError, StateStoreError, ValueError) as exc:
+            with self._write_guard():
+                application = self._state_store.load_application_state()
+                if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
+                    raise StateStoreError("Stop this worker before resetting an account's saved run.")
+                account_state = self._state_store.load_account_state(account_id)
+                defaults = new_account_state(account_id)
+                account_state["cycle_progress"] = defaults["cycle_progress"]
+                account_state["builder_base"] = defaults["builder_base"]
+                account_state["last_operation"] = defaults["last_operation"]
+                self._state_store.save_account_state(account_state)
+        except (OSError, RuntimeError, StateStoreError, ValueError) as exc:
             QMessageBox.warning(self, "Reset Saved Run", str(exc))
             return
 
@@ -495,18 +502,19 @@ class DashboardTab(QWidget):
         serial = self.emulator_combo.itemData(index)
         if self._state_store is not None:
             try:
-                application = self._state_store.load_application_state()
-                if application["last_session"]["lifecycle_state"] != "STOPPED":
-                    raise StateStoreError("Stop the console bot before changing emulator assignments.")
-                selections = application["shared_settings"].setdefault("worker_emulators", {})
-                if not isinstance(selections, dict):
-                    raise StateStoreError("Saved emulator assignments could not be read.")
-                if serial is None:
-                    selections.pop(str(self.worker_number), None)
-                else:
-                    selections[str(self.worker_number)] = serial
-                self._state_store.save_application_state(application)
-            except (OSError, StateStoreError) as exc:
+                with self._write_guard():
+                    application = self._state_store.load_application_state()
+                    if application["last_session"]["lifecycle_state"] != "STOPPED":
+                        raise StateStoreError("Stop the console bot before changing emulator assignments.")
+                    selections = application["shared_settings"].setdefault("worker_emulators", {})
+                    if not isinstance(selections, dict):
+                        raise StateStoreError("Saved emulator assignments could not be read.")
+                    if serial is None:
+                        selections.pop(str(self.worker_number), None)
+                    else:
+                        selections[str(self.worker_number)] = serial
+                    self._state_store.save_application_state(application)
+            except (OSError, RuntimeError, StateStoreError) as exc:
                 with QSignalBlocker(self.emulator_combo):
                     self.emulator_combo.setCurrentIndex(self.emulator_combo.findData(self._selected_emulator))
                 QMessageBox.warning(self, "Emulator", str(exc))

@@ -1,5 +1,7 @@
 ﻿"""BoBot Accounts tab — visual account management shell."""
 
+from contextlib import nullcontext
+
 from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -15,12 +17,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.account_rotation import (
+from core.state.account_rotation import (
     ACCOUNT_IDS,
     account_switch_settings,
     initialize_registered_account_defaults,
 )
-from core.state_store import StateStoreError
+from core.state.state_store import StateStoreError
 from gui.models.account_display import editable_account_count, mask_village_name
 from gui.widgets.resource_card import ResourceCard
 from gui.widgets.status_card import StatusCard
@@ -54,9 +56,15 @@ class AccountSlotCard(QFrame):
             "Visual placeholder — account registration is not connected"
         )
 
-        layout.addWidget(self.slot_label)
-        layout.addWidget(self.name_label)
-        layout.addWidget(self.status_label)
+        # The Enabled checkbox joins the title row once the slot is registered.
+        self.title_row = QHBoxLayout()
+        self.title_row.addWidget(self.slot_label, 1)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(self.name_label)
+        name_row.addWidget(self.status_label, 1)
+        layout.addLayout(self.title_row)
+        layout.addLayout(name_row)
         layout.addWidget(self.add_button)
 
         self.readings = QWidget()
@@ -100,6 +108,8 @@ class AccountSlotCard(QFrame):
         rows.addLayout(resources)
         rows.addLayout(village)
         layout.addWidget(self.readings)
+        # Keep the rows at the top when a neighbouring card is taller.
+        layout.addStretch(1)
         self.readings.hide()
 
     def set_readings(self, update):
@@ -123,9 +133,10 @@ class AccountsTab(QWidget):
     account_count_changed = Signal()
     MAX_ACCOUNTS = 6
 
-    def __init__(self, parent=None, *, state_store=None):
+    def __init__(self, parent=None, *, state_store=None, write_guard=nullcontext):
         super().__init__(parent)
         self._state_store = state_store
+        self._write_guard = write_guard
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -241,9 +252,11 @@ class AccountsTab(QWidget):
                 registered_accounts.append(account)
         if application["last_session"]["lifecycle_state"] in {"STOPPED", "FAILED"}:
             try:
-                if initialize_registered_account_defaults(application, registered_accounts):
-                    self._state_store.save_application_state(application)
-            except (OSError, StateStoreError, ValueError) as exc:
+                with self._write_guard():
+                    application = self._state_store.load_application_state()
+                    if application["last_session"]["lifecycle_state"] in {"STOPPED", "FAILED"} and initialize_registered_account_defaults(application, registered_accounts):
+                        self._state_store.save_application_state(application)
+            except (OSError, RuntimeError, StateStoreError, ValueError) as exc:
                 self.switch_accounts.setEnabled(False)
                 self.switch_accounts.setToolTip(str(exc))
                 return
@@ -289,7 +302,7 @@ class AccountsTab(QWidget):
             checkbox = slot.enable_checkbox
             if checkbox is None:
                 checkbox = slot.enable_checkbox = QCheckBox("Enabled")
-                slot.layout().insertWidget(slot.layout().indexOf(slot.readings), checkbox)
+                slot.title_row.addWidget(checkbox)
                 checkbox.toggled.connect(
                     lambda checked, checkbox=checkbox, account=account:
                     self._save_toggle(checkbox, checked, account),
@@ -301,12 +314,13 @@ class AccountsTab(QWidget):
 
     def _save_account_count(self, index):
         try:
-            application = self._state_store.load_application_state()
-            if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
-                raise StateStoreError("Stop this worker before changing the number of accounts.")
-            application["shared_settings"]["gui_account_count"] = self.account_count_combo.itemData(index)
-            self._state_store.save_application_state(application)
-        except (OSError, StateStoreError) as exc:
+            with self._write_guard():
+                application = self._state_store.load_application_state()
+                if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
+                    raise StateStoreError("Stop this worker before changing the number of accounts.")
+                application["shared_settings"]["gui_account_count"] = self.account_count_combo.itemData(index)
+                self._state_store.save_application_state(application)
+        except (OSError, RuntimeError, StateStoreError) as exc:
             QMessageBox.warning(self, "Number of Accounts", str(exc))
             self.refresh_profiles()
             return
@@ -314,17 +328,18 @@ class AccountsTab(QWidget):
 
     def _save_toggle(self, checkbox, checked, account=None):
         try:
-            application = self._state_store.load_application_state()
-            if application["last_session"]["lifecycle_state"] != "STOPPED":
-                raise StateStoreError("Stop the console bot before changing account rotation.")
-            config = application["shared_settings"].setdefault("account_switching", {})
-            if account is None:
-                config["enabled"] = checked
-            else:
-                config.setdefault("accounts", {})[account] = checked
-            account_switch_settings(application)
-            self._state_store.save_application_state(application)
-        except (OSError, StateStoreError, ValueError) as exc:
+            with self._write_guard():
+                application = self._state_store.load_application_state()
+                if application["last_session"]["lifecycle_state"] != "STOPPED":
+                    raise StateStoreError("Stop the console bot before changing account rotation.")
+                config = application["shared_settings"].setdefault("account_switching", {})
+                if account is None:
+                    config["enabled"] = checked
+                else:
+                    config.setdefault("accounts", {})[account] = checked
+                account_switch_settings(application)
+                self._state_store.save_application_state(application)
+        except (OSError, RuntimeError, StateStoreError, ValueError) as exc:
             with QSignalBlocker(checkbox):
                 checkbox.setChecked(not checked)
             QMessageBox.warning(self, "Account Rotation", str(exc))

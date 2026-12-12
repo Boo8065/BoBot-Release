@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 
-from core.timing import WaitPolicy, wait_until
-from vision.star_bonus_detection import detect_star_bonus_screen
+from core.runtime.timing import WaitPolicy, wait_until
+from vision.home_village.star_bonus_detection import detect_star_bonus_screen
 
 HOME_VILLAGE_VERIFIED = "HOME_VILLAGE_CANDIDATE"
 CONTINUE_STATE = "CONTINUE_BUTTON"

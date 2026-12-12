@@ -1,6 +1,6 @@
 """Display formatting for account profiles."""
 
-from core.account_rotation import ACCOUNT_IDS
+from core.state.account_rotation import ACCOUNT_IDS
 
 
 def editable_account_count(store, application):

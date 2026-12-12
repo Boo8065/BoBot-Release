@@ -9,7 +9,7 @@ from typing import Any
 
 import cv2
 
-from vision.image_input import load_image
+from vision.common.image_input import load_image
 
 
 @dataclass(frozen=True)
@@ -41,9 +41,9 @@ RED_X_DIALOG = "RED_X_DIALOG"
 RAID_RESULTS_HEADER_ROI = (500, 12, 1100, 95)
 RAID_RESULTS_CLOSE_ROI = (1315, 9, 1408, 95)
 RED_X_ROI = (900, 0, 1600, 220)
-RAID_RESULTS_HEADER_TEMPLATE = Path("pop_up_templates/raid_weekend_results.png")
-RAID_RESULTS_CLOSE_TEMPLATE = Path("pop_up_buttons/raid_weekend_close.png")
-OTHER_RED_X_TEMPLATE = Path("attack_button/ranked_results_close.png")
+RAID_RESULTS_HEADER_TEMPLATE = Path("popups/raid_weekend_results.png")
+RAID_RESULTS_CLOSE_TEMPLATE = Path("popups/raid_weekend_close.png")
+OTHER_RED_X_TEMPLATE = Path("ranked/ranked_results_close.png")
 
 
 def _has_dialog_frame(image, center):
@@ -69,7 +69,7 @@ def _has_dialog_frame(image, center):
 
 def detect_red_x_popup(screenshot, *, project_dir):
     """Find Raid Results or a framed dialog over the Home Village HUD."""
-    from vision.townhall_detection import detect_townhall_profile
+    from vision.home_village.townhall_detection import detect_townhall_profile
 
     image = load_image(screenshot, cv2.IMREAD_COLOR)
     empty = PopupDetectionResult(False, RED_X_DIALOG, False, False, 0.0, 0.0, None, None,
@@ -163,12 +163,12 @@ def detect_welcome_back_popup(
     header_path = (
         Path(header_template_path)
         if header_template_path is not None
-        else root / "assets" / "pop_up_templates" / "welcome_back_header.png"
+        else root / "assets" / "popups" / "welcome_back_header.png"
     )
     button_path = (
         Path(button_template_path)
         if button_template_path is not None
-        else root / "assets" / "pop_up_buttons" / "welcome_back_button1.png"
+        else root / "assets" / "popups" / "welcome_back_button1.png"
     )
 
     def failed(reason: str) -> PopupDetectionResult:

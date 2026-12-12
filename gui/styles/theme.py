@@ -805,6 +805,10 @@ QGroupBox#workerEventsGroup QCheckBox {
     color: #dceaff;
 }
 
+QGroupBox#workerEventsGroup QCheckBox:disabled {
+    color: #61758a;
+}
+
 QGroupBox#workerEventsGroup QCheckBox::indicator {
     width: 17px;
     height: 17px;
@@ -816,6 +820,11 @@ QGroupBox#workerEventsGroup QCheckBox::indicator {
 QGroupBox#workerEventsGroup QCheckBox::indicator:checked {
     background: #0789bc;
     border-color: #39c5f5;
+}
+
+QGroupBox#workerEventsGroup QCheckBox::indicator:disabled {
+    background: #16202d;
+    border-color: #2b3d52;
 }
 
 QLabel#sectionTitle {

@@ -8,7 +8,7 @@ from typing import Any
 
 import cv2
 
-from vision.image_input import load_image
+from vision.common.image_input import load_image
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.lifecycle import WorkflowCancelled
+from core.runtime.lifecycle import WorkflowCancelled
 
 from attack.hv_attack.execution.card_selection import (
     CardSelectionPlan,
@@ -25,6 +25,20 @@ from attack.hv_attack.execution.event_scheduler import (
 
 DEFAULT_CARD_SETTLE_SECONDS = 0.40
 HERO_SIEGE_SELECTION_MARGIN_SECONDS = 0.05
+# An event popup needs some battle damage first, so early taps are not checked.
+POPUP_EARLIEST_SECONDS = 10.0
+POPUP_CHECK_INTERVAL_SECONDS = 1.0
+# An opening popup blocks taps before it can be recognized. Taps sent this long
+# before a clear check may still have been lost to it.
+POPUP_OPENING_SECONDS = 1.0
+POPUP_RETRY_TAP_SECONDS = 0.10
+# Only these cards show a count that proves whether a tap was registered.
+COUNTED_EVENTS = {
+    "troop_deploy",
+    "spell_deploy",
+    "clan_castle_spell_deploy",
+    "remaining_deploy",
+}
 HERO_SIEGE_EVENTS = {"hero_deploy", "siege_deploy"}
 
 ATTACK_START_EVENTS = {
@@ -319,11 +333,18 @@ def run_live_execution(
     screen_height: int = 900,
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[str, int], None] | None = None,
+    handle_popup: Callable[[], bool] | None = None,
 ) -> LiveExecutionResult:
     """Execute a validated schedule using injected ADB, clock, and sleep.
 
     A successful callback means only that the ADB tap command returned
     successfully. It does not verify that the game registered the tap.
+
+    ``handle_popup`` clears an event popup and returns whether one was open. If
+    it has ``read_cards(counted, heroes)``, taps lost to the opening popup are
+    sent once more: troops and spells only when the card still shows them, an
+    ability only when the card reads "ready", so the hero is deployed and the
+    ability is unused.
     """
     error = _validate(
         schedule,
@@ -555,10 +576,143 @@ def run_live_execution(
     # Preparation timing is separate from the actual attack timeline.
     preparation_start = clock()
     timeline_shift = 0.0
+    last_popup_check = None
+    popup_check_cost = 0.0
+    previous_action = None
+    # Deployment taps a popup may have swallowed, as (sent_at, action).
+    unconfirmed = []
+
+    def resend_lost_taps(next_index):
+        """Resend taps a popup swallowed. Return a result only to stop."""
+        groups = {}
+        for _, sent in unconfirmed:
+            groups.setdefault(sent.slot_id, []).append(sent)
+        unconfirmed.clear()
+        pending = actions[next_index:]
+        counted, heroes = [], []
+        for slot_id, sent_actions in groups.items():
+            kinds = {sent.event_type for sent in sent_actions}
+            if slot_id not in card_coordinates:
+                continue
+            if kinds <= COUNTED_EVENTS:
+                counted.append(card_coordinates[slot_id][0])
+            elif kinds == {"hero_ability"}:
+                heroes.append(card_coordinates[slot_id][0])
+        read_cards = getattr(handle_popup, "read_cards", None)
+        # One reading for all cards: deployment waits while this runs.
+        readings = (
+            read_cards(counted, heroes)
+            if read_cards is not None and (counted or heroes)
+            else {}
+        )
+        selected = None
+
+        def send(point, retry_label):
+            failure = send_tap(point, retry_label)
+            if isinstance(failure, LiveExecutionResult) or not failure:
+                return failure
+            return LiveExecutionResult(
+                True, False, True, executed, failure,
+                "timeout" in failure.lower(),
+            )
+
+        def resend_lost_ability(name, card, sent_actions):
+            if any(sent.event_type != "hero_ability" for sent in sent_actions):
+                state = "deployment unverified"
+            else:
+                state = (readings.get(card[0]) if card else None) or "unclear"
+            if state != "ready":
+                emit(f"[LIVE] POPUP RETRY hero {name} skipped ({state})")
+                return None
+            emit(f"[LIVE] POPUP RETRY hero {name} resending ability")
+            sent = sent_actions[-1]
+            stop = send(
+                sent.coordinates,
+                f"popup_retry_ability seq={sent.event_sequence} {name}",
+            )
+            if not stop:
+                unconfirmed.append((clock(), sent))
+            return stop
+
+        for slot_id, sent_actions in groups.items():
+            if cancellation_requested():
+                return cancelled_result()
+            name = f"item={sent_actions[0].item} slot={slot_id}"
+            card = card_coordinates.get(slot_id)
+            if any(sent.event_type == "hero_ability" for sent in sent_actions):
+                stop = resend_lost_ability(name, card, sent_actions)
+                if stop:
+                    return stop
+                continue
+            count = (
+                readings.get(card[0]) if card and card[0] in counted else None
+            )
+            if count is None:
+                emit(f"[LIVE] POPUP RETRY skipped (unverified) {name}")
+                continue
+            still_planned = sum(
+                later.slot_id == slot_id and later.kind == "deployment_tap"
+                for later in pending
+            )
+            lost = min(count - still_planned, len(sent_actions))
+            if lost <= 0:
+                emit(f"[LIVE] POPUP RETRY not needed {name} count={count}")
+                continue
+            emit(f"[LIVE] POPUP RETRY {name} count={count} resending={lost}")
+            stop = send(card, f"popup_retry_selection {name}")
+            if stop:
+                return stop
+            selected = slot_id
+            if wait_with_cancellation(settle_seconds):
+                return cancelled_result()
+            for position, sent in enumerate(sent_actions[-lost:]):
+                if position and wait_with_cancellation(POPUP_RETRY_TAP_SECONDS):
+                    return cancelled_result()
+                stop = send(
+                    sent.coordinates,
+                    f"popup_retry_tap seq={sent.event_sequence} "
+                    f"{name} tap={sent.tap_index}",
+                )
+                if stop:
+                    return stop
+                unconfirmed.append((clock(), sent))
+
+        # A later group may rely on the card selected before this retry.
+        if selected is not None:
+            following = next(
+                (
+                    later for later in pending
+                    if later.kind == "card_selection"
+                    or later.event_type != "hero_ability"
+                ),
+                None,
+            )
+            if (
+                following is not None
+                and following.kind != "card_selection"
+                and following.slot_id != selected
+            ):
+                stop = send(
+                    card_coordinates[following.slot_id],
+                    f"popup_retry_reselection slot={following.slot_id}",
+                )
+                if stop:
+                    return stop
+                if wait_with_cancellation(settle_seconds):
+                    return cancelled_result()
+        return None
 
     for action_index, action in enumerate(actions):
         if cancellation_requested():
             return cancelled_result()
+
+        # An event popup would swallow these taps, so look for one before each
+        # group. Never look between selecting a card and deploying it.
+        starts_group = previous_action is not None and (
+            action.event_sequence != previous_action.event_sequence
+            and previous_action.kind != "card_selection"
+        )
+        previous_action = action
 
         if attack_start_time is None:
             # Before the first deployment, actions use preparation timing.
@@ -577,6 +731,48 @@ def run_live_execution(
                 + relative_seconds
                 + timeline_shift
             )
+
+        if (
+            handle_popup is not None
+            and starts_group
+            and attack_start_time is not None
+            and max(deadline, clock()) - attack_start_time
+            >= POPUP_EARLIEST_SECONDS
+            and (
+                last_popup_check is None
+                or max(deadline, clock()) - last_popup_check
+                >= POPUP_CHECK_INTERVAL_SECONDS
+            )
+        ):
+            # Start early enough that a check without a popup costs no time.
+            idle = deadline - popup_check_cost - clock()
+            if idle > 0 and wait_with_cancellation(idle):
+                return cancelled_result()
+            check_started = clock()
+            popup_was_open = handle_popup()
+            if popup_was_open:
+                stop = resend_lost_taps(action_index)
+                if stop:
+                    return stop
+            else:
+                unconfirmed[:] = [
+                    entry for entry in unconfirmed
+                    if entry[0] >= check_started - POPUP_OPENING_SECONDS
+                ]
+            last_popup_check = clock()
+            spent = last_popup_check - check_started
+            if popup_was_open:
+                timeline_shift += spent
+                deadline += spent
+                emit(
+                    f"[LIVE] POPUP HOLD duration={spent:.3f}s "
+                    f"timeline_shift={timeline_shift:.3f}s"
+                )
+            else:
+                popup_check_cost = spent
+                overrun = max(0.0, last_popup_check - deadline)
+                timeline_shift += overrun
+                deadline += overrun
 
         remaining = deadline - clock()
         if remaining > 0 and wait_with_cancellation(remaining):
@@ -602,6 +798,8 @@ def run_live_execution(
             )
 
         command_finished_at = clock()
+        if handle_popup is not None and action.kind == "deployment_tap":
+            unconfirmed.append((command_finished_at, action))
 
         is_first_deployment = (
             attack_start_time is None
@@ -715,6 +913,19 @@ def run_live_execution(
                 f"timeline_shift={timeline_shift:.3f}s"
             )
 
+    # The last taps have no later group to check for them.
+    if (
+        unconfirmed
+        and attack_start_time is not None
+        and clock() - attack_start_time >= POPUP_EARLIEST_SECONDS
+    ):
+        if wait_with_cancellation(POPUP_OPENING_SECONDS):
+            return cancelled_result()
+        if handle_popup():
+            stop = resend_lost_taps(len(actions))
+            if stop:
+                return stop
+
     emit(
         f"[LIVE] DISPATCH COMPLETE taps_sent={executed}; "
         "in-game action registration remains unverified"
@@ -739,6 +950,7 @@ def run_live_deployment(
     executor: Callable[..., LiveExecutionResult] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[str, int], None] | None = None,
+    handle_popup: Callable[[], bool] | None = None,
 ) -> LiveExecutionResult | None:
     """Apply the explicit live-mode gate and execute only a complete plan.
 
@@ -777,6 +989,8 @@ def run_live_deployment(
     executor_kwargs = {"log": log}
     if cancel_check is not None:
         executor_kwargs["cancel_check"] = cancel_check
+    if handle_popup is not None:
+        executor_kwargs["handle_popup"] = handle_popup
     if progress_callback is not None:
         # Persist operation start before invoking the executor.
         progress_callback("deployment_started", 0)

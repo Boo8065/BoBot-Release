@@ -1,6 +1,6 @@
 """BoBot Attack Settings tab."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -18,9 +18,9 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QSize, QSignalBlocker
 from PySide6.QtGui import QPixmap
 
-from core.account_rotation import ACCOUNT_IDS
-from core.state_models import DEFAULT_CYCLE_ATTACKS, MAX_CYCLE_ATTACKS, MIN_CYCLE_ATTACKS
-from core.state_store import StateStoreError
+from core.state.account_rotation import ACCOUNT_IDS
+from core.state.state_models import DEFAULT_CYCLE_ATTACKS, MAX_CYCLE_ATTACKS, MIN_CYCLE_ATTACKS
+from core.state.state_store import StateStoreError
 from gui.models.account_display import editable_account_count
 
 
@@ -63,9 +63,10 @@ class AttackSettingsTab(QWidget):
         },
     }
 
-    def __init__(self, parent=None, *, state_store=None):
+    def __init__(self, parent=None, *, state_store=None, write_guard=nullcontext):
         super().__init__(parent)
         self._state_store = state_store
+        self._write_guard = write_guard
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -455,12 +456,13 @@ class AttackSettingsTab(QWidget):
         if account not in ACCOUNT_IDS:
             return
         try:
-            application = self._state_store.load_application_state()
-            if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
-                return
-            application["shared_settings"]["gui_edit_account"] = account
-            self._state_store.save_application_state(application)
-        except (OSError, StateStoreError) as exc:
+            with self._write_guard():
+                application = self._state_store.load_application_state()
+                if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
+                    return
+                application["shared_settings"]["gui_edit_account"] = account
+                self._state_store.save_application_state(application)
+        except (OSError, RuntimeError, StateStoreError) as exc:
             self.account_status_label.setToolTip(str(exc))
 
     def _load_account_settings(self):
@@ -544,23 +546,24 @@ class AttackSettingsTab(QWidget):
         if self._saved_settings is None:
             return
         try:
-            application = self._state_store.load_application_state()
-            account_id = self.account_combo.currentData()
-            if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
-                raise StateStoreError("Stop the console bot before changing attack settings.")
-            account = self._state_store.load_account_state(account_id)
-            settings = account["settings"]
-            if key is None:
-                settings[section] = value
-            else:
-                settings[section][key] = value
-            if section == "attack_profile":
-                settings["use_saved_attack_profile"] = True
-            elif section == "loot_thresholds":
-                settings["use_saved_loot_thresholds"] = True
-            self._state_store.save_account_state(account)
-            self._saved_settings = settings
-        except (OSError, StateStoreError, ValueError) as exc:
+            with self._write_guard():
+                application = self._state_store.load_application_state()
+                account_id = self.account_combo.currentData()
+                if application["last_session"]["lifecycle_state"] not in {"STOPPED", "FAILED"}:
+                    raise StateStoreError("Stop the console bot before changing attack settings.")
+                account = self._state_store.load_account_state(account_id)
+                settings = account["settings"]
+                if key is None:
+                    settings[section] = value
+                else:
+                    settings[section][key] = value
+                if section == "attack_profile":
+                    settings["use_saved_attack_profile"] = True
+                elif section == "loot_thresholds":
+                    settings["use_saved_loot_thresholds"] = True
+                self._state_store.save_account_state(account)
+                self._saved_settings = settings
+        except (OSError, RuntimeError, StateStoreError, ValueError) as exc:
             QMessageBox.warning(self, "Attack Settings", str(exc))
         self._show_account_settings()
 

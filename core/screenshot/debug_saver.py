@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from core.screenshot_capture import save_screenshot_diagnostic
+from core.screenshot.screenshot_capture import save_screenshot_diagnostic
 
 
 class ScreenshotDebugSaver:

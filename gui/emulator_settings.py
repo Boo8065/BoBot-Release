@@ -1,6 +1,7 @@
 """Shared MEmu and LDPlayer assignment dialog."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -10,8 +11,8 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from core.account_rotation import ACCOUNT_IDS
-from core.state_store import StateStoreError
+from core.state.account_rotation import ACCOUNT_IDS
+from core.state.state_store import StateStoreError
 
 
 WORKERS = ("1", "2", "3")
@@ -118,7 +119,9 @@ class WorkerAssignmentDialog(QDialog):
 
 
 class EmulatorSettings(QDialog):
-    def __init__(self, store, scan, worker_active, update_dashboards, parent, *, profile_replacement=None):
+    def __init__(self, store, scan, worker_active, update_dashboards, parent, *,
+                 profile_replacement=None, worker_write_guards=None,
+                 shared_write_guard=nullcontext):
         super().__init__(parent)
         self.setWindowTitle("Emulator Settings")
         self.setWindowIcon(parent.emulator_settings_button.icon())
@@ -169,6 +172,8 @@ class EmulatorSettings(QDialog):
         self._update_dashboards = update_dashboards
         self._instances = ()
         self._profile_replacement = profile_replacement
+        self._worker_write_guards = worker_write_guards or [nullcontext] * len(WORKERS)
+        self._shared_write_guard = shared_write_guard
         self._replacement = None
         assets = Path(__file__).with_name("assets")
         self._vendor_icons = {
@@ -453,17 +458,20 @@ class EmulatorSettings(QDialog):
 
     def _change(self, worker, instance=None):
         try:
-            state = self._editable_state()
-            assignments = worker_instances(state).copy()
-            if instance is None:
-                assignments.pop(worker, None)
-            else:
-                if worker in assignments or any(item["identity"] == instance.identity for item in assignments.values()):
-                    raise StateStoreError("Release the existing assignment before changing it.")
-                assignments[worker] = {"identity": instance.identity, "name": instance.name}
-            state["shared_settings"]["worker_instances"] = assignments
-            self._store.save_application_state(state)
+            guard = self._worker_write_guards[int(worker) - 1]
+            with guard():
+                with self._shared_write_guard():
+                    state = self._editable_state()
+                    assignments = worker_instances(state).copy()
+                    if instance is None:
+                        assignments.pop(worker, None)
+                    else:
+                        if worker in assignments or any(item["identity"] == instance.identity for item in assignments.values()):
+                            raise StateStoreError("Release the existing assignment before changing it.")
+                        assignments[worker] = {"identity": instance.identity, "name": instance.name}
+                    state["shared_settings"]["worker_instances"] = assignments
+                    self._store.save_application_state(state)
             self._update_dashboards(self._instances)
             self._render()
-        except (OSError, StateStoreError) as exc:
+        except (OSError, RuntimeError, StateStoreError) as exc:
             QMessageBox.warning(self, self.windowTitle(), str(exc))

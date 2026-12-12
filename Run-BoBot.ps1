@@ -133,7 +133,7 @@ Write-Host "[PASS] Build identity verified." -ForegroundColor Green
 
 Write-Host "`n===== AUTOMATIC 2X OCR CHECK ====="
 
-& $python -c "import vision.enemy_loot_ocr as m; assert callable(m._classify_2x); assert callable(m._read_2x_loot); assert callable(m._read_normal_loot); print('Enemy loot OCR:', m.__file__); print('Automatic classifier: AVAILABLE'); print('Normal loot OCR: AVAILABLE'); print('2x loot OCR: AVAILABLE')"
+& $python -c "import vision.scouting.enemy_loot_ocr as m; assert callable(m._classify_2x); assert callable(m._read_2x_loot); assert callable(m._read_normal_loot); print('Enemy loot OCR:', m.__file__); print('Automatic classifier: AVAILABLE'); print('Normal loot OCR: AVAILABLE'); print('2x loot OCR: AVAILABLE')"
 
 if ($LASTEXITCODE -ne 0) {
     throw "Automatic 2x OCR integration check failed."

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import numpy as np
 
-from core.device_safety import require_device_interaction_enabled
+from core.device.device_safety import require_device_interaction_enabled
 
 
 class ScreenshotManager:

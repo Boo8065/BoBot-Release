@@ -10,11 +10,17 @@ from pathlib import Path
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from core.account_rotation import replace_account_profiles
-from core.emulator_instances import scan_emulator_instances
-from core.runtime_environment import create_runtime_environment
-from core.state_store import StateStore
-from core.worker_storage import migrate_worker_one, worker_root, worker_session
+from core.device.emulator_instances import scan_emulator_instances
+from core.runtime.runtime_environment import create_runtime_environment
+from core.state.account_rotation import replace_account_profiles
+from core.state.state_store import StateStore
+from core.state.worker_storage import (
+    migrate_worker_one,
+    shared_settings_session,
+    worker_root,
+    worker_session,
+    worker_write_session,
+)
 from gui.main_window import BoBotMainWindow
 from runners.run_gui_worker import scan_worker_roster
 
@@ -45,6 +51,10 @@ def main():
         scan_instances=partial(scan_emulator_instances, runtime.adb_path),
         launch_assigned_emulator=True,
         profile_replacement=(stores, partial(scan_worker_roster, project), apply_replacement),
+        worker_write_guards=[
+            partial(worker_write_session, project, worker) for worker in (1, 2, 3)
+        ],
+        shared_write_guard=partial(shared_settings_session, project),
     )
     window.setWindowIcon(app_icon)
     window.show()

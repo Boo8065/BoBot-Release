@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from core.device_safety import require_device_interaction_enabled
-from core.lifecycle import WorkflowCancelled
+from core.device.device_safety import require_device_interaction_enabled
+from core.runtime.lifecycle import WorkflowCancelled
 from core.screen_state.popup_detector import (
     POPUP_NAME,
     PopupDetectionResult,

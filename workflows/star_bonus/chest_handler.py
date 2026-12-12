@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 
-from core.timing import WaitPolicy, wait_until
-from vision.star_bonus_detection import detect_star_bonus_screen
+from core.runtime.timing import WaitPolicy, wait_until
+from vision.home_village.star_bonus_detection import detect_star_bonus_screen
 from workflows.star_bonus.continue_handler import (
     handle_star_bonus_continue,
 )
