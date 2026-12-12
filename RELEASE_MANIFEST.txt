@@ -1,8 +1,8 @@
 ﻿Project: BoBot
 Version: 1.1.1
-Build: 0032
-Packaged: 2026-12-12 13:55:25 +08:00
+Build: 0033
+Packaged: 2026-12-12 14:19:27 +08:00
 Source tree clean: True
-Source commit: 98a1a07
+Source commit: ce5f657
 Included allowlisted production files: 410
 Runtime state folders: excluded
